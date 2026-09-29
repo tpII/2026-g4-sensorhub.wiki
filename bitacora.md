@@ -29,7 +29,7 @@ El 17 subimos una primera versión del stack, trabajada en una rama aparte y mer
 
 Una decisión que tomamos armando las reglas es que el valor numérico lo calcula el motor y no el firmware. Los estados discretos se guardan dos veces, como texto (`state="on"`) y como entero (`value=1i`), porque InfluxDB necesita números para las funciones de agregación. En vez de pedirle al ESP que mande las dos cosas, la regla SQL deriva el entero con un `CASE WHEN` y el payload del dispositivo queda lo más chico posible.
 
-El mismo día publicamos la página del [[servidor MCP|05-Servidor-MCP-y-LLM]]. Definimos ahí que el transporte va a ser Streamable HTTP y no stdio, porque el servidor va a correr como un contenedor más del stack y no como un subproceso que levanta el cliente.
+El mismo día publicamos la página del [[servidor MCP|05-Servidor-MCP-y-LLM]]. Definimos ahí las primeras investigaciones sobre el protocolo, los casos de uso general y componentes y tecnologias a utilizar.
 
 ## Semana del 20 al 26 de septiembre
 
