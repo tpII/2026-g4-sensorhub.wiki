@@ -33,7 +33,7 @@ sensorhub/<device_type>/<device_id>/<canal>
 
 | Dispositivo (`device_type`) | Canal | Dirección | QoS | Retain | Acción / Disparo | Payload |
 | :--- | :--- | :---: | :---: | :---: | :--- | :--- |
-| **`dht`** | `telemetry` | ESP ➔ Broker | 1 | ✅ | Lectura periódica | `{"temperature": 22.0, "humidity": 45.0}` |
+| **`dht`** | `telemetry` | ESP ➔ Broker | 1 | ❌ | Lectura periódica | `{"temperature": 22.0, "humidity": 45.0}` |
 | **`pir`** | `telemetry` | ESP ➔ Broker | 1 | ❌ | Movimiento detectado | `{"motion": true}` |
 | | `telemetry` | ESP ➔ Broker | 1 | ❌ | Zona despejada / Reposo | `{"motion": false}` |
 | **`switch`** | `command` | MCP ➔ ESP | 1 | ❌ | Orden: Encender | `{"state": "on"}` |
@@ -131,8 +131,10 @@ Publica periódicamente cada N segundos. Los duplicados son menos problemáticos
 | Opción | Pros | Contras |
 |:---|:---|:---|
 | **Retain=true** | Nuevo suscriptor obtiene último valor inmediatamente | EMQX restart → retransmisión de lectura vieja con timestamp actual → punto temporalmente incorrecto en la serie. En una serie densa, el impacto es mínimo |
-| **Retain=false** | Sin puntos temporalmente incorrectos por retransmisión | Nuevo suscriptor debe esperar el próximo ciclo de emisión (hasta 10s), aceptable para sensor periodico |
+| **Retain=false** ← recomendado | Sin puntos temporalmente incorrectos por retransmisión | Nuevo suscriptor debe esperar el próximo ciclo de emisión (hasta 10s), aceptable para sensor periodico |
 | **Timestamp en payload** (mejor opcion) | Duplicados QoS 1 se sobreescriben en InfluxDB | Requiere NTP en el ESP32, agrega complejidad al firmware |
+
+**Conclusión:** a diferencia de switch y status, el "pro" de `Retain=true` ("nuevo suscriptor obtiene el último valor inmediatamente") nunca llega a usarse en este stack: el camino de lectura implementado para DHT no se suscribe al tópico MQTT, consulta InfluxDB directamente ([[05. Servidor MCP y LLM|05-Servidor-MCP-y-LLM]], `get_current_temperature`), que ya guarda su propio timestamp confiable por cada medición. Y si en el futuro algo *sí* leyera por suscripción MQTT directa en lugar de InfluxDB, hacerlo contra el tópico retenido sería riesgoso: el payload no lleva timestamp, así que una lectura de hace 10 horas (dispositivo caído) se entregaría como si fuera el valor actual, sin ninguna señal de que está vieja. Es decir: `Retain=true` en DHT no tiene ningún beneficio real hoy, y sí mantiene el riesgo (aunque menor, por ser serie densa) de escribir un punto con timestamp incorrecto si EMQX se reinicia. Por eso DHT pasa a `Retain=false`, igual que PIR.
 
 ---
 
@@ -172,7 +174,7 @@ Contrapartida: si el broker estaba caído exactamente cuando se detectó el even
 
 | Dispositivo | Retain recomendado | Justificación |
 |:---|:---:|:---|
-| **`dht`** | ✅ Sí | Serie densa — un punto espurio es inocuo; el beneficio de tener el último valor disponible supera el riesgo |
+| **`dht`** | ❌ No | El camino de lectura implementado consulta InfluxDB (con su propio timestamp), no el tópico MQTT — el beneficio de retain ("último valor para un nuevo suscriptor") nunca se usa. Mantenerlo solo deja el riesgo de un punto con timestamp incorrecto si EMQX reinicia, sin ninguna contrapartida real |
 | **`pir`** | ❌ No | Eventos esporádicos y time-sensitive — un falso positivo desfasado es un error real para el sistema de presencia |
 | **`switch/telemetry`** | ✅ Sí | Necesario para conocer el estado actual del actuador sin esperar un nuevo evento |
 | **`status` (LWT)** | ✅ Sí | Por definición: el LWT necesita retain para que cualquier cliente conozca la disponibilidad actual |

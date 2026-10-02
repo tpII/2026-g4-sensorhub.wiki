@@ -10,7 +10,12 @@ Un servidor MCP declara sus capacidades a través de tres primitivas (ya introdu
 - **Resources (Recursos):** contenido de solo lectura (archivos, documentos, snapshots de datos) que el cliente puede adjuntar al contexto del LLM sin que medie una decisión de "ejecución" por parte del modelo. Aún no se usa en la implementación actual, pero es candidato natural para exponer, por ejemplo, un catálogo de dispositivos activos o la documentación de tópicos MQTT.
 - **Prompts (Plantillas):** flujos de interacción predefinidos que el cliente puede sugerir al usuario. Fuera de alcance por ahora.
 
-El cliente (el chat/asistente de IA) y el servidor MCP se comunican sobre un **transporte** — puede ser `stdio` (proceso local) o **Streamable HTTP** (servidor de red persistente, con soporte de streaming de eventos). SensorHub usa **Streamable HTTP**, ya que el servidor corre como un contenedor de larga duración dentro del mismo stack de Docker Compose que EMQX e InfluxDB, y no como un subproceso lanzado por el cliente.
+El cliente (el chat/asistente de IA) y el servidor MCP se comunican sobre un **transporte**:
+
+- **`stdio`**: el cliente lanza el servidor como **subproceso propio** y le habla por su stdin/stdout. Por diseño, esto solo tiene sentido cuando cliente y servidor corren en la **misma máquina** — no hay red de por medio, el cliente literalmente ejecuta el binario/script del servidor y controla su ciclo de vida (lo crea, lo mata). No es una opción viable si el servidor corre en otra PC, en un contenedor remoto, o se quiere exponer a internet para que distintos clientes se conecten.
+- **Streamable HTTP**: el servidor corre como proceso de red persistente, independiente de cualquier cliente, escuchando en un host:puerto. Un cliente se conecta por HTTP como a cualquier API, sin importar si está en la misma máquina o no.
+
+SensorHub usa **Streamable HTTP** porque el servidor corre como un contenedor de larga duración dentro del mismo stack de Docker Compose que EMQX e InfluxDB — no en la misma máquina que el agente/cliente MCP, y potencialmente con varios clientes conectándose a lo largo del tiempo. `stdio` quedaría descartado de entrada en ese escenario, incluso sin considerar otras ventajas de HTTP.
 
 > 📖 **Documentación de referencia:**
 >
