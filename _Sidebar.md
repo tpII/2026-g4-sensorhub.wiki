@@ -12,7 +12,7 @@
 
 ### Recursos
 
-* [Repositorio Principal SensorHub](completar)
+* [Repositorio Principal SensorHub](https://github.com/tpII/2026-g4-sensorhub)
 * [Especificación Model Context Protocol (MCP)](https://modelcontextprotocol.io/)
 * [Protocolo MQTT](https://mqtt.org/)
 * [Documentación EMQX 5](https://www.emqx.io/docs/en/latest/)
