@@ -18,20 +18,20 @@ El ecosistema se estructura en 5 capas claramente desacopladas:
 
 ```mermaid
 flowchart TD
-    C1["**Capa 1: Interfaz de Usuario**\nChat LLM / Asistente de IA (Claude, etc.)"]
+    C1["**Capa 1: Interfaz de Usuario**<br/>Chat LLM / Asistente de IA (Claude, etc.)"]
 
-    C2["**Capa 2: Servidor MCP**\nTools: list_devices · get_state · set_switch ..."]
+    C2["**Capa 2: Servidor MCP**<br/>Tools: list_devices · get_state · set_switch ···"]
 
-    C3["**Capa 3: Persistencia TSDB**\nInfluxDB v2\n(Almacenamiento con series temporales)"]
+    C3["**Capa 3: Persistencia TSDB**<br/>InfluxDB v2<br/>(Almacenamiento con series temporales)"]
 
-    C4["**Capa 4: Broker de Mensajes**\nEMQX 5\n(Motor de reglas sin estado)"]
+    C4["**Capa 4: Broker de Mensajes**<br/>EMQX 5<br/>(Motor de reglas sin estado)"]
 
     subgraph C5["Capa 5: Nodos de Borde (ESP32)"]
         direction LR
-        dht["dht\nSensor Temp/Humedad\n"]
-        pir["pir\nSensor de Movimiento\n"]
-        sw["switch\nActuador de Relé /\nIluminación (con Feedback)"]
-        ...
+        dht["dht<br/>Sensor Temp/Humedad"]
+        pir["pir<br/>Sensor de Movimiento"]
+        sw["switch<br/>Actuador de Relé /<br/>Iluminación (con Feedback)"]
+        mas["···"]
     end
 
     C1 -->|" "| C2

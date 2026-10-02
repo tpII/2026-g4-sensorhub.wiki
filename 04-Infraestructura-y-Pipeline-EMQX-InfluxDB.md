@@ -21,6 +21,8 @@ Hemos adoptado una decisión de diseño deliberada respecto a la persistencia:
 
 Para mantener los repositorios de código libres de credenciales sensibles (meramente una buena practica, no obligatorio para los fines experimentales del proyecto) y a la vez permitir un aprovisionamiento 100% automatizado de EMQX al levantar el entorno, se implamentara un esquema de plantillas:
 
+> ⚠️ "Cero-secretos" se refiere al mecanismo (nada se hardcodea en las plantillas versionadas, todo llega por variable de entorno), no a que no haya valores por defecto visibles. `.env.example`, el `README.md` del Stack y el `docker-compose.yml` publican a propósito un token y credenciales de ejemplo para que el entorno de desarrollo levante sin pasos manuales; son valores de desarrollo, no secretos de producción.
+
 1. **Variables de Entorno (`.env`)**: Define variables como `INFLUXDB_INIT_ADMIN_TOKEN`, `INFLUXDB_INIT_ORG`, `INFLUXDB_INIT_BUCKET`, `EMQX_DEFAULT_USER_PASSWORD`, etc. Este archivo se excluye de Git (`.gitignore`).
 2. **Plantilla de Configuración (`emqx.conf.template`)**: Contiene la definición declarativa de EMQX 5, incluyendo el conector HTTP hacia InfluxDB.
 3. **Script de Bootstrap (`docker-entrypoint.sh`)**: Antes de iniciar el servicio de EMQX, sustituye las variables de entorno de la plantilla y deposita el archivo consolidado `emqx.conf` en la ruta de ejecución del broker.
@@ -130,10 +132,13 @@ Para persisitir el estado de los sensores y que puedan ser consumidos por el MCP
 
 ### 2. Telemetría PIR (`sensorhub/pir/+/telemetry`)
 
+El `value` numérico **no se lee del payload** (el firmware solo publica `motion`): la regla lo calcula en el propio `SELECT` mediante un `CASE WHEN`, evitando que el dispositivo tenga que publicar un campo redundante.
+
 - **SQL**:
 
   ```sql
-  SELECT nth(3, split(topic, '/')) as id, payload.motion as motion, payload.value as val
+  SELECT nth(3, split(topic, '/')) as id, payload.motion as motion,
+         (CASE WHEN payload.motion = true THEN 1 ELSE 0 END) as val
   FROM "sensorhub/pir/+/telemetry"
   ```
 
@@ -145,10 +150,13 @@ Para persisitir el estado de los sensores y que puedan ser consumidos por el MCP
 
 ### 3. Telemetría Switch (`sensorhub/switch/+/telemetry`)
 
+Mismo criterio que en PIR: `value` se deriva de `state` dentro de la regla, no viene en el payload del firmware.
+
 - **SQL**:
 
   ```sql
-  SELECT nth(3, split(topic, '/')) as id, payload.state as st, payload.value as val
+  SELECT nth(3, split(topic, '/')) as id, payload.state as st,
+         (CASE WHEN payload.state = 'on' THEN 1 ELSE 0 END) as val
   FROM "sensorhub/switch/+/telemetry"
   ```
 
@@ -163,7 +171,8 @@ Para persisitir el estado de los sensores y que puedan ser consumidos por el MCP
 - **SQL**:
 
   ```sql
-  SELECT nth(2, split(topic, '/')) as type, nth(3, split(topic, '/')) as id, payload.online as online, payload.value as val
+  SELECT nth(2, split(topic, '/')) as type, nth(3, split(topic, '/')) as id, payload.online as online,
+         (CASE WHEN payload.online = true THEN 1 ELSE 0 END) as val
   FROM "sensorhub/+/+/status"
   ```
 

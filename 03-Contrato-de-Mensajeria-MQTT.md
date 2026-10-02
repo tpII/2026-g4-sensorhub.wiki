@@ -33,7 +33,7 @@ sensorhub/<device_type>/<device_id>/<canal>
 
 | Dispositivo (`device_type`) | Canal | Dirección | QoS | Retain | Acción / Disparo | Payload |
 | :--- | :--- | :---: | :---: | :---: | :--- | :--- |
-| **`dht`** | `telemetry` | ESP ➔ Broker | 1 | ✅? | Lectura periódica | `{"temperature": 22.0, "humidity": 45.0}` |
+| **`dht`** | `telemetry` | ESP ➔ Broker | 1 | ✅ | Lectura periódica | `{"temperature": 22.0, "humidity": 45.0}` |
 | **`pir`** | `telemetry` | ESP ➔ Broker | 1 | ❌ | Movimiento detectado | `{"motion": true}` |
 | | `telemetry` | ESP ➔ Broker | 1 | ❌ | Zona despejada / Reposo | `{"motion": false}` |
 | **`switch`** | `command` | MCP ➔ ESP | 1 | ❌ | Orden: Encender | `{"state": "on"}` |
