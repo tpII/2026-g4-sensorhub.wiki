@@ -109,3 +109,38 @@ if __name__ == "__main__":
 ```
 
 Arranca el servidor HTTP embebido del SDK, exponiendo el endpoint MCP en `http://<MCP_HOST>:<MCP_PORT><MCP_HTTP_PATH>` (por defecto `/mcp`), listo para que un cliente compatible (por ejemplo un chat con soporte MCP) se conecte.
+
+---
+
+## 4. Por qué las decisiones de Retain, QoS y Timestamp del Stack condicionan el diseño de cada Tool
+
+Las decisiones documentadas en [[03. Contrato de Mensajería MQTT|03-Contrato-de-Mensajeria-MQTT]] (sección 6: qué topics tienen `retain`, qué payloads llevan `ts`) no son un detalle de infraestructura aislado del servidor MCP — determinan directamente **qué le conviene hacer a cada tool** para resolver una consulta. No es lo mismo diseñar una tool de lectura cuando el único dato confiable vive en InfluxDB, que cuando el propio broker ya guarda "el último valor conocido, con su hora real" accesible por una simple suscripción.
+
+### El caso concreto de `get_current_temperature`
+
+Cuando se diseñó originalmente esta tool (ver sección 3.2), el tópico `dht/telemetry` tenía `retain=false` y el payload no llevaba `ts`. En ese contexto, consultar InfluxDB era la única opción razonable:
+
+- Sin `retain`, suscribirse al tópico no garantizaba recibir nada — el dispositivo solo publica cada N segundos, y un suscriptor nuevo podía quedarse esperando sin ningún valor.
+- Aunque hubiera tenido `retain`, sin `ts` en el payload no había forma de saber si ese último valor retenido tenía 2 segundos o 10 horas (ver el análisis completo en 03, sección 6, subsección DHT).
+
+InfluxDB, en cambio, sí guardaba un timestamp confiable por cada escritura — por eso la tool consulta Influx y devuelve ese timestamp junto con el valor, en vez de asumir que el dato es "actual".
+
+### Qué cambia ahora que DHT tiene `retain=true` y `ts` en el payload
+
+Con la decisión actual (DHT con `retain=true`, payload con `ts` real en milisegundos), el cálculo para esta tool — y para cualquier tool de lectura equivalente que se agregue a futuro — cambia: ahora **sí tiene sentido que la tool intente primero la suscripción MQTT** antes de ir a InfluxDB:
+
+1. Suscribirse (o hacer un `MQTT_SUBSCRIBE` puntual) a `sensorhub/dht/<device_id>/telemetry` — gracias a `retain=true`, el broker entrega inmediatamente el último mensaje conocido, sin esperar a que el dispositivo publique de nuevo.
+2. Leer el `ts` de ese mensaje y compararlo contra la hora actual. Si la diferencia es razonable (por ejemplo, del orden del intervalo de publicación esperado), se puede responder con ese valor sin tocar InfluxDB — menor latencia, un servicio menos de por medio (ver el análisis de qué pasa si InfluxDB está caído, en 03 sección 6, Variable 4).
+3. Si el `ts` resulta demasiado viejo (dispositivo caído, nada retenido todavía, o la diferencia supera un umbral razonable), o si la consulta necesita algo que un solo valor no puede dar (un promedio, un rango histórico, "¿cuánto subió en la última hora?"), ahí sí corresponde caer a InfluxDB — que sigue siendo la única fuente para ese tipo de preguntas.
+
+Este orden está invertido respecto al diseño original a propósito: antes, ir primero por MQTT no tenía ningún sentido (no había nada confiable que leer ahí); ahora, es la vía más barata y más rápida para el caso común ("¿cuál es la temperatura ahora?"), y InfluxDB queda como respaldo para lo que un simple "último valor" no puede responder.
+
+### Por qué esto no es automático para cualquier tool
+
+Esta misma lógica **no aplica igual a todas las tools** — depende pura y exclusivamente de qué `retain`/`ts` tiene el tópico del que esa tool necesita leer (ver el "Resumen de decisiones por dispositivo" en 03, sección 6):
+
+- Una tool que preguntara *"¿cuál fue el último movimiento del PIR?"* no podría aplicar este mismo patrón hoy: `pir/telemetry` mantiene `retain=false`, así que no hay nada retenido para leer por suscripción. Esa tool seguiría dependiendo de InfluxDB (o, alternativamente, de mantener un último valor en memoria del propio proceso del servidor MCP si se suscribe de forma persistente al tópico desde que arranca).
+- Una tool sobre el estado del switch (`switch/telemetry`, `retain=true` desde siempre, y ya con `ts`) sí podría aplicar el mismo patrón que `get_current_temperature`.
+- Una tool sobre disponibilidad (`status`, `retain=true`) también podría — con la salvedad de que la mitad "offline" de ese canal (el Last Will) no trae `ts` propio, así que esa rama específica debería interpretarse con la hora de recepción del mensaje en el propio servidor MCP, no con un campo del payload (ver 03, sección 6, subsección Status).
+
+En resumen: antes de decidir cómo debe leer una tool nueva, hay que mirar primero qué garantías tiene el tópico MQTT del que depende — `retain`, QoS y si el payload trae `ts` — porque esas tres decisiones, tomadas en el Stack, son las que determinan si "leer por MQTT" es una opción válida o si InfluxDB sigue siendo la única fuente confiable.

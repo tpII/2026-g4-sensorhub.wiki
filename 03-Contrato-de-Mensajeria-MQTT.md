@@ -27,21 +27,23 @@ sensorhub/<device_type>/<device_id>/<canal>
 1. **JSON Estricto:** Todos los cuerpos de mensaje deben ser objetos JSON válidos.
 2. **Minúsculas Obligatorias:** Todas las claves y valores textuales se definen exclusivamente en minúsculas (`"state"`, `"on"`, `"off"`, `"online"`, etc.).
 3. **Cero Redundancia:** Los campos `device_id` y `device_type` residen en el tópico y **no se incluyen en el payload**.
+4. **Timestamp de origen (`ts`):** todo payload generado en vivo por el dispositivo (telemetría, comandos, y el `{"online": true}` publicado al conectar) incluye un campo `ts` con la hora de generación en **epoch de milisegundos** (ej. `1718000000000`). Es la única excepción a la regla anterior en el sentido de que no es un dato del tópico, pero tampoco es redundante: nada más en el mensaje indica cuándo se generó. La única excepción al campo `ts` es el payload del Last Will (`{"online": false}`): se registra una sola vez al conectar y el broker lo publica recién cuando detecta la desconexión, así que cualquier `ts` que llevara reflejaría el momento de conexión, no el de la caída real — ver sección 6.
 ---
 
 ## 3. Catálogo por Dispositivo
 
 | Dispositivo (`device_type`) | Canal | Dirección | QoS | Retain | Acción / Disparo | Payload |
 | :--- | :--- | :---: | :---: | :---: | :--- | :--- |
-| **`dht`** | `telemetry` | ESP ➔ Broker | 1 | ❌ | Lectura periódica | `{"temperature": 22.0, "humidity": 45.0}` |
-| **`pir`** | `telemetry` | ESP ➔ Broker | 1 | ❌ | Movimiento detectado | `{"motion": true}` |
-| | `telemetry` | ESP ➔ Broker | 1 | ❌ | Zona despejada / Reposo | `{"motion": false}` |
-| **`switch`** | `command` | MCP ➔ ESP | 1 | ❌ | Orden: Encender | `{"state": "on"}` |
-| | `command` | MCP ➔ ESP | 1 | ❌ | Orden: Apagar | `{"state": "off"}` |
-| | `telemetry` | ESP ➔ Broker | 1 | ✅ | Confirmación física de estado | `{"state": "on"}` o `{"state": "off"}` |
-| **`*` (todos)** | `status` | ESP/EMQX ➔ Red | 1 | ✅ | Presencia online / caída (LWT) | `{"online": true}` o `{"online": false}` |
+| **`dht`** | `telemetry` | ESP ➔ Broker | 1 | ✅ | Lectura periódica | `{"temperature": 22.0, "humidity": 45.0, "ts": 1718000000000}` |
+| **`pir`** | `telemetry` | ESP ➔ Broker | 1 | ❌ | Movimiento detectado | `{"motion": true, "ts": 1718000000000}` |
+| | `telemetry` | ESP ➔ Broker | 1 | ❌ | Zona despejada / Reposo | `{"motion": false, "ts": 1718000000000}` |
+| **`switch`** | `command` | MCP ➔ ESP | 1 | ❌ | Orden: Encender | `{"state": "on", "ts": 1718000000000}` |
+| | `command` | MCP ➔ ESP | 1 | ❌ | Orden: Apagar | `{"state": "off", "ts": 1718000000000}` |
+| | `telemetry` | ESP ➔ Broker | 1 | ✅ | Confirmación física de estado | `{"state": "on", "ts": 1718000000000}` o `{"state": "off", "ts": 1718000000000}` |
+| **`*` (todos)** | `status` | ESP/EMQX ➔ Red | 1 | ✅ | Presencia online (ESP) | `{"online": true, "ts": 1718000000000}` |
+| **`*` (todos)** | `status` | EMQX ➔ Red | 1 | ✅ | Caída abrupta — Last Will (sin `ts`, ver regla 4 de la sección 2) | `{"online": false}` |
 
-> **Nota sobre Retain en PIR:** El tópico `pir/telemetry` usa `retain=false` de forma deliberada. Al ser eventos esporádicos y time-sensitive, activar retain provocaría que tras un reinicio de EMQX el Rule Engine reciba y re-procese el último evento con el timestamp de ingesta actual, generando un falso positivo en InfluxDB. Ver análisis completo en el punto 6.
+> **Nota sobre Retain en PIR:** El tópico `pir/telemetry` usa `retain=false`. El motivo original de esta decisión (que un reinicio de EMQX reprocesara el retenido con el timestamp de ingesta actual, generando un falso positivo) ya no aplicaría tal cual ahora que el `ts` de la sección 2 está implementado — ver el detalle actualizado en el punto 6. Esta decisión no cambió a pesar de eso; a diferencia de DHT, acá no se revisó si conviene revertirla.
 
 ---
 
@@ -64,15 +66,15 @@ Estas reglas podrian extenderse a futuros actuadores de otros tipos, lo importan
 
 - **Tópico:** `sensorhub/<device_type>/<device_id>/status`
 - **QoS:** 1, **Retain:** `true`.
-- **Al conectar el ESP32:** Publica `{"online": true}`.
-- **Al desconectarse abruptamente:** El broker EMQX publica el Last Will registrado: `{"online": false}`.
+- **Al conectar el ESP32:** Publica `{"online": true, "ts": <epoch_ms>}` — el `ts` es el momento real de conexión.
+- **Al desconectarse abruptamente:** El broker EMQX publica el Last Will registrado: `{"online": false}`, **sin `ts`** — ese payload se fija una sola vez al conectar (es lo que el broker va a reenviar tal cual si la sesión se corta), así que cualquier timestamp que llevara reflejaría el momento de conexión, no el de la caída real. La regla de EMQX cubre este caso con `now_timestamp()` (ver sección 6).
 - **Utilidad para el MCP:** Permite al servidor MCP conocer la disponibilidad de todos los dispositivos mediante la suscripción a `sensorhub/+/+/status` sin esperar a que un comando falle por timeout. Esto podria servir por ejemplo para un escenario donde se dice "Que temperatura hizo en casa en la ultima hora" y el MCP no envie el comando si por ejemplo ya sabe que el dispositivo no esta online, y podria responder "La temperatura de casa no esta disponible desde hace 4 horas, se pudo cortar la conexion o el suminitro electrico".
 
 ---
 
 ## 6. Duplicados, Timestamps y Retain: Análisis por Dispositivo
 
-QoS 1 garantiza entrega *al menos una vez*, lo que implica que pueden llegar mensajes duplicados. El impacto real de esos duplicados depende de tres variables interrelacionadas: **quién asigna el timestamp**, **cuánto tiempo puede tardar el duplicado en llegar**, y **si el tópico tiene Retain activo**.
+QoS 1 garantiza entrega *al menos una vez*, lo que implica que pueden llegar mensajes duplicados. El impacto real de esos duplicados depende de cuatro variables interrelacionadas: **quién asigna el timestamp**, **cuánto tiempo puede tardar el duplicado en llegar**, **si el tópico tiene Retain activo**, y **qué componente del pipeline es el que falla**.
 
 ---
 
@@ -82,12 +84,13 @@ Hay tres lugares posibles donde puede originarse el timestamp de un punto en Inf
 
 | Origen | Precisión temporal | Comportamiento con duplicados QoS 1 |
 |:---|:---|:---|
-| **ESP32** (incluye timestamp en el payload) | Alta — hora real de medición | Dos duplicados tienen el mismo timestamp → InfluxDB **sobreescribe** → 1 punto |
-| **EMQX** (`now_timestamp()` en la regla SQL) | Alta — hora de llegada al broker | Timestamps distintos → **2 puntos separados** |
-| **InfluxDB** (sin timestamp en el Line Protocol) ← *este pipeline* | Menor — hora de ingesta | Timestamps distintos → **2 puntos separados** |
+| **ESP32** (incluye `ts` en el payload) ← *este pipeline, caso normal* | Alta — hora real de medición | Dos duplicados tienen el mismo `ts` → InfluxDB **sobreescribe** → 1 punto |
+| **EMQX** (`now_timestamp('millisecond')` en la regla SQL) ← *este pipeline, solo cuando falta `ts`* | Alta — hora de llegada al broker | Timestamps distintos → **2 puntos separados** |
+| **InfluxDB** (sin timestamp en el Line Protocol) | Menor — hora de ingesta | Timestamps distintos → **2 puntos separados** |
 
-La mejor opcion seria la primera pero requeriria que los dispositivos ESP definan la hora con un servidor NTP.
-La opcion 3 es la que no requeriria hacer nada, y en condiciones ideales funcionaria tan bien como la primera, pero en caso de errores de red o servicios caidos la cosa peude cambiar completamente.
+Las cuatro reglas (`dht`, `pir`, `switch`, `status`) extraen `coalesce(payload.ts, now_timestamp('millisecond'))` y lo escriben como timestamp explícito del Line Protocol, con `precision=ms`. En la práctica esto combina las dos primeras filas: el caso normal es la primera fila (el payload siempre trae su `ts`, puesto por el dispositivo al momento de generar el mensaje), y la segunda fila queda como respaldo para el único caso en que no hay `ts` disponible — el Last Will de `status` (ver sección 5). La tercera fila (sin ningún timestamp, InfluxDB asignando por su cuenta) ya no ocurre en ningún caso de este pipeline.
+
+Importante: los simuladores Python usan el reloj del propio contenedor Docker (`time.time()`) para generar `ts`, no un servidor NTP dedicado — razonable para este entorno de desarrollo, porque Docker Desktop/el host ya sincronizan su reloj por su cuenta. Un firmware real en ESP32 necesitaría su propia sincronización NTP explícita para que este mismo mecanismo sea confiable en producción (el chip no tiene reloj de tiempo real propio con batería en la mayoría de las placas de desarrollo).
 
 ---
 
@@ -97,9 +100,9 @@ Un duplicado de QoS 1 no siempre llega en milisegundos. Puede demorarse mucho m�
 
 - El ESP32 no recibió el `PUBACK` y reintenta tras un intervalo de backoff.
 - EMQX se reinicia y al volver a conectarse el ESP32 reenvía mensajes encolados localmente.
-- **El caso más crítico con Retain:** EMQX reinicia → el Rule Engine re-suscribe al tópico → el broker le entrega el **último mensaje retenido** → ese mensaje se escribe en InfluxDB **con timestamp de ahora**, aunque el evento ocurrió hace horas.
+- **El caso del reinicio con Retain:** EMQX reinicia → el Rule Engine re-suscribe al tópico → el broker le entrega el **último mensaje retenido** → ese mensaje se reprocesa y se escribe en InfluxDB. Con el `ts` del payload ya implementado (ver Variable 1), ese reproceso cae sobre el **mismo punto histórico** (mismas tags, mismo timestamp) — se sobreescribe sin generar un dato nuevo. Sin `ts` en el payload, en cambio, se escribiría con el timestamp de "ahora", aunque el evento haya ocurrido horas antes — ese era el comportamiento antes de agregar `ts`, y sigue siendo el que tendría cualquier tópico retenido cuyo payload no lleve `ts` (hoy, el único caso así es el Last Will de `status`, que de todas formas cae en `now_timestamp()` por el `coalesce()` de la regla, no en un timestamp viejo).
 
->Este ultimo caso por ejemplo seria inaceptable para un dispositivo PIR.
+>Antes de implementar `ts`, este último caso era inaceptable para un dispositivo como PIR — es la razón original por la que ese tópico usa `retain=false` (ver nota en la sección 3).
 
 ---
 
@@ -131,14 +134,14 @@ El switch debe tener **Retain en su canal de telemetría** (`switch/telemetry`):
 | Escenario | Resultado |
 |:---|:--- |
 | Duplicado QoS 1 llega tarde | Pin ya estaba en ese estado → sin efecto. Feedback duplicado en InfluxDB (punto extra en mismo estado, redundante pero no afecta la serie temporal) |
-| Rule Engine re-suscribe → recibe retain | Último estado de switch escrito en InfluxDB con timestamp actual → desfase temporal, pero el valor sigue siendo el estado real del pin |
+| Rule Engine re-suscribe → recibe retain | Con `ts` en el payload, el reproceso sobreescribe el mismo punto histórico (misma hora que la confirmación original) en vez de registrar un desfase temporal — a diferencia del comportamiento sin `ts` |
 
 **Qué pasa según qué componente falla (ver Variable 4):**
 
 - **Se cae EMQX:** el comando (`switch/command`) no llega al dispositivo mientras dura la caída — el MCP queda esperando la confirmación síncrona en `telemetry` (Escenario B de [[01-Vision-y-Arquitectura]]) y no la recibe, lo que dispararía un timeout del lado del MCP. Al volver el broker, el switch no re-ejecuta nada solo, porque nunca recibió el comando — haría falta reenviarlo explícitamente.
 - **Se cae InfluxDB:** el camino de comando funciona igual, porque no depende de Influx — el switch conmuta, publica el acuse en `telemetry`, y el MCP recibe la confirmación con normalidad. Lo único afectado es el registro histórico: ese cambio de estado no queda escrito en la medición `switch_telemetry` mientras dure la caída (más allá de la ventana de buffer/reintento del conector).
 - **Red lenta sin caídas:** el Escenario B espera de forma síncrona la confirmación en `telemetry` antes de responderle al LLM. Si la red está lenta, esa espera se alarga — pudiendo superar el timeout que tenga configurado el MCP, aunque el switch sí haya conmutado correctamente. La confirmación llegaría "tarde" desde la perspectiva del MCP, aunque sea válida.
-- **Retain=true + timestamp, combinados (hipotético):** permitiría a cualquier cliente nuevo (no solo al que mandó el último comando) conocer el último estado confirmado junto con el momento real en que se confirmó — útil en particular si Influx estuviera caído en ese momento y alguien quisiera preguntar "¿en qué estado quedó la luz?" sin depender de la base de datos.
+- **Retain=true + timestamp, combinados (ya implementados):** cualquier cliente nuevo (no solo el que mandó el último comando) puede conocer el último estado confirmado junto con el momento real en que se confirmó — útil en particular si Influx estuviera caído en ese momento y alguien quisiera preguntar "¿en qué estado quedó la luz?" sin depender de la base de datos.
 
 ---
 
@@ -148,18 +151,18 @@ Publica periódicamente cada N segundos. Los duplicados son menos problemáticos
 
 | Opción | Pros | Contras |
 |:---|:---|:---|
-| **Retain=true** | Nuevo suscriptor obtiene último valor inmediatamente | EMQX restart → retransmisión de lectura vieja con timestamp actual → punto temporalmente incorrecto en la serie. En una serie densa, el impacto es mínimo |
-| **Retain=false** ← recomendado | Sin puntos temporalmente incorrectos por retransmisión | Nuevo suscriptor debe esperar el próximo ciclo de emisión (hasta 10s), aceptable para sensor periodico |
-| **Timestamp en payload** (mejor opcion) | Duplicados QoS 1 se sobreescriben en InfluxDB | Requiere NTP en el ESP32, agrega complejidad al firmware |
+| **Retain=true** ← decisión actual | Nuevo suscriptor obtiene último valor inmediatamente, junto con su `ts` real | Ninguno relevante: el `ts` implementado hace que un reinicio de EMQX sobreescriba el mismo punto histórico en vez de generar uno con hora incorrecta (ver Variable 2) |
+| **Retain=false** | Sin ningún reproceso de mensajes retenidos | Nuevo suscriptor debe esperar el próximo ciclo de emisión (hasta 10s) |
+| **Timestamp en payload** ← implementado | Duplicados QoS 1 se sobreescriben en InfluxDB; habilita lectura directa por MQTT sin ambigüedad de antigüedad | Depende de que el reloj del dispositivo sea confiable (NTP en firmware real; reloj del contenedor en los simuladores) |
 
-**Conclusión:** a diferencia de switch y status, el "pro" de `Retain=true` ("nuevo suscriptor obtiene el último valor inmediatamente") nunca llega a usarse en este stack: el camino de lectura implementado para DHT no se suscribe al tópico MQTT, consulta InfluxDB directamente ([[05. Servidor MCP y LLM|05-Servidor-MCP-y-LLM]], `get_current_temperature`), que ya guarda su propio timestamp confiable por cada medición. Y si en el futuro algo *sí* leyera por suscripción MQTT directa en lugar de InfluxDB, hacerlo contra el tópico retenido sería riesgoso: el payload no lleva timestamp, así que una lectura de hace 10 horas (dispositivo caído) se entregaría como si fuera el valor actual, sin ninguna señal de que está vieja. Es decir: `Retain=true` en DHT no tiene ningún beneficio real hoy, y sí mantiene el riesgo (aunque menor, por ser serie densa) de escribir un punto con timestamp incorrecto si EMQX se reinicia. Por eso DHT pasa a `Retain=false`, igual que PIR.
+**Decisión actual y por qué cambió:** DHT pasó de `Retain=false` a `Retain=true` una vez que se implementó `ts` en el payload. Antes, sin `ts`, el único beneficio de retain ("nuevo suscriptor obtiene el último valor") no se usaba (el camino de lectura implementado consulta InfluxDB directamente, no el tópico MQTT — [[05. Servidor MCP y LLM|05-Servidor-MCP-y-LLM]], `get_current_temperature`), y el riesgo de un reinicio de EMQX reescribiendo un punto con hora incorrecta quedaba sin contrapartida. Con `ts` ya implementado, ese riesgo desaparece (ver Variable 2), y el beneficio de retain pasa a ser real: habilita que una futura versión de la tool de lectura consulte el último valor conocido directamente por MQTT en vez de (o además de) InfluxDB — ver la nueva sección al respecto en [[05. Servidor MCP y LLM|05-Servidor-MCP-y-LLM]].
 
 **Qué pasa según qué componente falla (ver Variable 4):**
 
 - **Se cae EMQX:** la lectura periódica que correspondía a esa ventana se pierde o se retrasa según si el cliente encola mensajes mientras está desconectado. Al tratarse de una serie densa (nueva lectura cada pocos segundos), perder o desplazar una lectura puntual tiene un impacto bajo frente a PIR o switch.
 - **Se cae InfluxDB:** el ESP32 sigue publicando con normalidad y EMQX sigue procesando cada mensaje — lo único que se pierde son las escrituras a Influx durante la ventana de caída, generando un hueco en la serie histórica sin afectar al dispositivo ni al broker.
 - **Red lenta sin caídas:** cada lectura individual podría llegar con cierto desfase respecto al momento real de la medición, pero al repetirse cada pocos segundos, el impacto de un desfase puntual queda diluido en la densidad de la serie — a diferencia de PIR, donde cada mensaje es el único registro de ese evento.
-- **Retain=true + timestamp, combinados (hipotético):** un cliente que leyera directo del tópico (en vez de consultar Influx) obtendría la última lectura junto con el momento real en que se tomó — relevante puntualmente durante una caída de Influx. Para DHT este beneficio es menor que para switch o PIR, porque el próximo ciclo de publicación (a los pocos segundos) ya resuelve el hueco por sí solo.
+- **Retain=true + timestamp, combinados (ya implementados):** un cliente que lea directo del tópico (en vez de consultar Influx) obtiene la última lectura junto con el momento real en que se tomó — relevante puntualmente durante una caída de Influx. Para DHT este beneficio es menor que para switch o PIR, porque el próximo ciclo de publicación (a los pocos segundos) ya resuelve el hueco por sí solo.
 
 ---
 
@@ -167,7 +170,9 @@ Publica periódicamente cada N segundos. Los duplicados son menos problemáticos
 
 Es el caso **más crítico**: emite solo cuando hay un evento (movimiento detectado / zona despejada). Los mensajes son esporádicos y altamente significativos en términos temporales.
 
-**Con Retain=true:**
+> Los diagramas y la tabla de esta subsección describen el comportamiento **sin `ts` en el payload**, que es la base original de la decisión `retain=false`. Con `ts` ya implementado (ver Variable 1 y 2), el escenario de "Retain=true" deja de producir el dato incorrecto que se muestra abajo — queda documentado igual porque explica el razonamiento detrás de la decisión tomada, que no cambió.
+
+**Con Retain=true (sin `ts` en el payload):**
 
 ```
 T+0h  → PIR detecta movimiento → publica motion=true (retain=true)
@@ -176,7 +181,7 @@ T+2h  → Rule Engine re-suscribe → recibe el retain → escribe en InfluxDB
          InfluxDB guarda: motion=true @ T+2h  ← DATO INCORRECTO
 ```
 
-Una consulta "¿hubo movimiento en la última hora?" devolvería `true` aunque el evento ocurrió hace 2 horas. Para un sistema de detección de presencia esto es **un falso positivo**.
+Una consulta "¿hubo movimiento en la última hora?" devolvería `true` aunque el evento ocurrió hace 2 horas. Para un sistema de detección de presencia esto es **un falso positivo**. (Con `ts` en el payload, este mismo reproceso escribiría `motion=true @ T+0h` — el mismo punto de siempre, sin alterar la serie.)
 
 **Con Retain=false:**
 
@@ -189,16 +194,16 @@ Contrapartida: si el broker estaba caído exactamente cuando se detectó el even
 
 | Opción | Pros | Contras |
 |:---|:---|:---|
-| **Retain=false** ← recomendado | Sin falsos positivos por retransmisión tardía | Eventos perdidos si el broker estaba offline en el momento exacto, inaceptable para sistemas criticos o de seguridad por ejemplo |
-| **Retain=true** | Último estado disponible para nuevos suscriptores | Falsos positivos con timestamp incorrecto tras reinicios del broker |
-| **Timestamp en payload** (opción futura) | InfluxDB sobreescribe el duplicado con el mismo timestamp original | Requiere NTP; el LLM/MCP podría necesitar interpretar el timestamp del payload, no el de InfluxDB |
+| **Retain=false** ← decisión actual | Sin falsos positivos por retransmisión tardía | Eventos perdidos si el broker estaba offline en el momento exacto, inaceptable para sistemas criticos o de seguridad por ejemplo |
+| **Retain=true** | Último estado disponible para nuevos suscriptores, con su hora real gracias a `ts` | Ya no tiene el contra original ("falsos positivos con timestamp incorrecto") una vez implementado `ts` — ver nota arriba |
+| **Timestamp en payload** ← implementado | InfluxDB sobreescribe el duplicado con el mismo timestamp original | Depende de que el reloj del dispositivo sea confiable (NTP en firmware real; reloj del contenedor en los simuladores) |
 
 **Qué pasa según qué componente falla (ver Variable 4):**
 
-- **Se cae EMQX:** el evento de movimiento no llega al broker durante la caída. Si el cliente lo encola localmente y lo reenvía al reconectar, llega tarde y, sin timestamp propio, se registraría con la hora de reconexión — un evento mal ubicado temporalmente, no uno perdido. Si el cliente no encola nada mientras está desconectado, el evento se pierde directamente.
+- **Se cae EMQX:** el evento de movimiento no llega al broker durante la caída. Si el cliente lo encola localmente y lo reenvía al reconectar, llega tarde — pero ahora, con `ts` en el payload, se registra en InfluxDB con la hora real de detección, no con la hora de reconexión. Si el cliente no encola nada mientras está desconectado, el evento se pierde directamente (esto no cambia con `ts`).
 - **Se cae InfluxDB:** el mensaje MQTT se procesa con normalidad — EMQX no depende de Influx para recibir el mensaje ni para evaluar la regla. Lo que falla es la escritura HTTP del punto resultante. Mientras dure la caída (más allá de la ventana de buffer/reintento por defecto del conector), esos eventos de movimiento no quedan registrados en la serie histórica, aunque llegaron al broker a tiempo.
-- **Red lenta sin caídas:** el desfase entre la detección real y el registro final es exactamente la demora de red. Sin timestamp propio no hay forma de distinguir "llegó tarde por la red" de "ocurrió tarde", y no existe una cota superior garantizada para esa demora — a diferencia de DHT, acá cada mensaje es el único registro de ese evento puntual, no hay una próxima lectura que lo compense.
-- **Retain=true + timestamp, combinados (hipotético):** resolvería dos cosas a la vez. Primero, daría acceso directo (sin pasar por Influx) a "cuál fue el último movimiento registrado y a qué hora", útil específicamente durante una caída de Influx. Segundo, cambiaría el comportamiento descrito más arriba sobre el reinicio de EMQX: como el reproceso del mensaje retenido llevaría su propio timestamp original, la reescritura en Influx caería sobre el mismo punto histórico (se sobreescribe sin generar un dato nuevo) en lugar de registrar un evento con la hora de "ahora" — el escenario de "DATO INCORRECTO" descripto arriba dejaría de producirse bajo esa configuración.
+- **Red lenta sin caídas:** con `ts` en el payload, el punto en InfluxDB queda ubicado en la hora real de detección sin importar cuánto tardó en llegar — el desfase de red deja de trasladarse al dato. Esto es justo lo que cambia frente al estado anterior a esta decisión.
+- **Retain=true + timestamp, combinados (`ts` implementado; retain sigue en `false`):** con `ts` ya implementado, si además PIR usara `retain=true` (que hoy no usa), el reproceso tras un reinicio de EMQX dejaría de fabricar el "DATO INCORRECTO" del diagrama de arriba — reescribiría el mismo punto histórico. Y habilitaría, en cualquier momento, preguntar "¿cuál fue el último movimiento y a qué hora?" directamente por MQTT, sin pasar por Influx — útil en particular durante una caída de Influx. Ninguno de estos dos beneficios se obtiene hoy, porque la decisión de `retain=false` para PIR no se modificó.
 
 ---
 
@@ -209,19 +214,19 @@ El canal `status` ya usa `retain=true` por construcción (ver sección 5) — es
 - **Se cae EMQX:** mientras el broker está caído, nadie puede publicar ni consultar disponibilidad — el mecanismo completo de `status`/LWT vive adentro de EMQX. Al volver a levantarse, cada dispositivo que logre reconectar publica `{"online": true}` de nuevo; los que sigan sin poder conectar quedan, para cualquier nuevo suscriptor, en el último estado que haya quedado retenido antes de la caída (que podría ser `true`, si el dispositivo nunca llegó a desconectarse "visiblemente" para el broker antes de que este cayera).
 - **Se cae InfluxDB:** el canal MQTT de disponibilidad sigue funcionando con normalidad — retain sigue entregando el último estado conocido a cualquier suscriptor sin pasar por Influx. Lo único afectado es el registro histórico de altas/bajas en la medición `device_status`, que no se escribe mientras dure la caída.
 - **Red lenta sin caídas:** a diferencia de los otros dispositivos, el `online: false` no lo publica el dispositivo (que podría demorarse en la red) sino el broker mismo, apenas detecta que la sesión se perdió (por cierre de conexión o por vencimiento del keepalive configurado). Una vez que el broker toma esa decisión, la publicación del LWT es inmediata — no se acumula demora de red adicional como en los mensajes que sí viajan desde el dispositivo.
-- **Timestamp en el payload (hipotético):** permitiría saber no solo si un dispositivo está online u offline, sino desde qué momento exacto — complementario al uso que ya describe la sección 5 para que el MCP pueda responder algo como "no está disponible desde hace 4 horas" con una hora concreta, en vez de inferirla indirectamente.
+- **Timestamp en el payload:** implementado solo para la mitad "online" de este canal — `{"online": true, "ts": ...}` lleva la hora real de conexión. La mitad "offline" (el Last Will) no puede llevar un `ts` propio y confiable, porque su payload se fija una sola vez al conectar (ver sección 5); la regla cubre ese caso con `now_timestamp('millisecond')` en vez de `payload.ts`, que es una aproximación razonable porque el broker publica el Last Will apenas detecta la caída, sin acumular demora de red adicional. Con esto, el MCP ya podría responder algo como "no está disponible desde hace 4 horas" con una hora concreta en vez de inferirla indirectamente — complementario al uso que ya describe la sección 5.
 
 ---
 
 ### Resumen de decisiones por dispositivo
 
-| Dispositivo | Retain recomendado | Justificación |
+| Dispositivo | Retain | Justificación |
 |:---|:---:|:---|
-| **`dht`** | ❌ No | El camino de lectura implementado consulta InfluxDB (con su propio timestamp), no el tópico MQTT — el beneficio de retain ("último valor para un nuevo suscriptor") nunca se usa. Mantenerlo solo deja el riesgo de un punto con timestamp incorrecto si EMQX reinicia, sin ninguna contrapartida real |
-| **`pir`** | ❌ No | Eventos esporádicos y time-sensitive — un falso positivo desfasado es un error real para el sistema de presencia |
+| **`dht`** | ✅ Sí | Desde que se implementó `ts` en el payload, el riesgo de un punto con timestamp incorrecto tras un reinicio de EMQX desaparece (el reproceso sobreescribe el mismo punto histórico), y queda el beneficio: último valor disponible para un nuevo suscriptor, con su hora real |
+| **`pir`** | ❌ No | Eventos esporádicos y time-sensitive. El motivo original (falso positivo con timestamp incorrecto tras reinicio) ya no aplicaría con `ts` implementado, pero la decisión no se revisó — se mantiene `retain=false`, con la contrapartida de que un evento puede perderse si el broker está caído justo en ese momento |
 | **`switch/telemetry`** | ✅ Sí | Necesario para conocer el estado actual del actuador sin esperar un nuevo evento |
 | **`status` (LWT)** | ✅ Sí | Por definición: el LWT necesita retain para que cualquier cliente conozca la disponibilidad actual |
 
-Conclusion: Si no se agrega timestamp en el payload en un principio, el tiempo sera el de ingesta de influx, en consiciones normales y entorno de prueba local, funcionara todo con precision acorde. En un entorno real no siempre es fiable. Por lo que agregar una conexion a servidor NTP en el firmware y enviar timestamp en el payload seria una implementacion altamente recomendable a aplicar en el firmware de los dispositivos.
+**Decisión sobre el timestamp:** se agregó un campo `ts` (epoch en milisegundos) a todos los payloads generados en vivo por los dispositivos — telemetría de `dht`/`pir`/`switch`, comandos de `switch/command`, y el `{"online": true}` de `status`. La única excepción es el Last Will (`{"online": false}`), que no puede llevar un `ts` propio y confiable porque su contenido se fija una sola vez al conectar (ver sección 5). Las cuatro reglas de EMQX extraen `coalesce(payload.ts, now_timestamp('millisecond'))` y lo usan como timestamp explícito del Line Protocol, con `precision=ms` en la URL de escritura — ver detalle en la Variable 1. Los simuladores generan `ts` con el reloj del propio contenedor; un firmware real necesitaría sincronizar ese reloj con NTP para que el dato sea confiable fuera de un entorno de pruebas local.
 
 ---
