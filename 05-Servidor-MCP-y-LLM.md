@@ -6,7 +6,7 @@ El **Model Context Protocol (MCP)** es un estándar abierto (impulsado por Anthr
 
 Un servidor MCP declara sus capacidades a través de tres primitivas (ya introducidas en [[02. Tecnologías y Conceptos Clave|02-Tecnologias-y-Conceptos-Clave]]):
 
-- **Tools (Herramientas):** funciones ejecutables con una firma tipada (se traduce a JSON Schema) que el LLM invoca con argumentos concretos. Es la primitiva que usa SensorHub casi en su totalidad, ya que las acciones sobre el hogar (consultar temperatura, prender una luz) son naturalmente llamadas a función.
+- **Tools (Herramientas):** funciones ejecutables con una firma tipada (se traduce a JSON Schema) que el LLM invoca con argumentos concretos. Es la primitiva que usa SensorHub casi en su totalidad, ya que las acciones sobre los dispositivos (consultar temperatura, prender una luz) son naturalmente llamadas a función.
 - **Resources (Recursos):** contenido de solo lectura (archivos, documentos, snapshots de datos) que el cliente puede adjuntar al contexto del LLM sin que medie una decisión de "ejecución" por parte del modelo. Aún no se usa en la implementación actual, pero es candidato natural para exponer, por ejemplo, un catálogo de dispositivos activos o la documentación de tópicos MQTT.
 - **Prompts (Plantillas):** flujos de interacción predefinidos que el cliente puede sugerir al usuario. Fuera de alcance por ahora.
 

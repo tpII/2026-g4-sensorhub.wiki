@@ -6,6 +6,7 @@
 * [[03. Contrado de mensajeria MQTT|03-Contrato-de-Mensajeria-MQTT]]
 * [[04. Infraestructura e ingesta EMQX a InfluxDB|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]]
 * [[05. Servidor MCP y LLM|05-Servidor-MCP-y-LLM]]
+* [[06. Diseño de Tools MCP por Dispositivo|06-Diseno-de-Tools-MCP-por-Dispositivo]]
 * [[Anexo. Bitácora|Bitacora]]
 
 ---
