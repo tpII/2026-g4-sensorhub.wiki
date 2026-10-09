@@ -7,8 +7,10 @@ El **Model Context Protocol (MCP)** es un estándar abierto (impulsado por Anthr
 Un servidor MCP declara sus capacidades a través de tres primitivas (ya introducidas en [[02. Tecnologías y Conceptos Clave|02-Tecnologias-y-Conceptos-Clave]]):
 
 - **Tools (Herramientas):** funciones ejecutables con una firma tipada (se traduce a JSON Schema) que el LLM invoca con argumentos concretos. Es la primitiva que usa SensorHub casi en su totalidad, ya que las acciones sobre los dispositivos (consultar temperatura, prender una luz) son naturalmente llamadas a función.
-- **Resources (Recursos):** contenido de solo lectura (archivos, documentos, snapshots de datos) que el cliente puede adjuntar al contexto del LLM sin que medie una decisión de "ejecución" por parte del modelo. Aún no se usa en la implementación actual, pero es candidato natural para exponer, por ejemplo, un catálogo de dispositivos activos o la documentación de tópicos MQTT.
+- **Resources (Recursos):** contenido de solo lectura que el cliente puede adjuntar al contexto del LLM sin que medie una decisión de "ejecución" por parte del modelo. SensorHub expone `sensorhub://device-types`, el catálogo de tipos de dispositivo (ver 06, sección 2.2).
 - **Prompts (Plantillas):** flujos de interacción predefinidos que el cliente puede sugerir al usuario. Fuera de alcance por ahora.
+
+Además de las primitivas, el protocolo ofrece mecanismos que el servidor también usa: **instructions** (guía general que el cliente entrega al modelo al conectarse), **elicitation** (el servidor le pide un dato al usuario durante una tool), **logging** (mensajes del servidor al cliente) y **anotaciones de tools** (pistas sobre si una tool es de solo lectura, idempotente o destructiva). Ver sección 3.
 
 El cliente (el chat/asistente de IA) y el servidor MCP se comunican sobre un **transporte**:
 
@@ -38,7 +40,9 @@ Siguiendo los escenarios descriptos en [[01. Visión y Arquitectura|01-Vision-y-
 
 ### Camino de Lectura (Query Path)
 
-Para preguntas como *"¿cuál es la temperatura del living?"*, la tool correspondiente ejecuta una **consulta Flux contra InfluxDB** y devuelve el resultado formateado en lenguaje natural. No hay interacción con el broker: el dato ya fue persistido por el pipeline EMQX → InfluxDB descripto en [[04. Infraestructura y Pipeline EMQX-InfluxDB|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]].
+Para preguntas históricas o de agregación (*"¿qué temperatura hizo ayer a las 15hs?"*, *"¿cuál fue la máxima de hoy?"*), la tool correspondiente ejecuta una **consulta Flux contra InfluxDB** y devuelve el resultado formateado en lenguaje natural: el dato ya fue persistido por el pipeline EMQX → InfluxDB descripto en [[04. Infraestructura y Pipeline EMQX-InfluxDB|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]].
+
+Para el valor **actual** de un tópico con `retain=true` (*"¿cuál es la temperatura del living?"*), la tool lee primero el último mensaje retenido directamente del broker y usa InfluxDB solo como respaldo. El porqué de ese orden está en la sección 4.
 
 ### Camino de Comando (Command Path)
 
@@ -48,67 +52,93 @@ Para acciones como *"apagá la luz de la oficina"*, la tool debe **publicar en M
 
 ## 3. Componentes de un Servidor MCP en Python (FastMCP)
 
-La implementación usa el SDK oficial de Python (`mcp`), específicamente la clase de alto nivel `FastMCP`, que evita tener que manejar el protocolo JSON-RPC a mano. Tomando como referencia el `server.py` actual del proyecto, un servidor MCP en Python se arma con estas piezas:
+La implementación usa el SDK oficial de Python (`mcp`), específicamente la clase de alto nivel `FastMCP` que viene incluida en él (`from mcp.server.fastmcp import FastMCP`), que evita tener que manejar el protocolo JSON-RPC a mano. No se usa el paquete independiente `fastmcp` de PyPI: FastMCP nació como proyecto aparte, su primera versión se incorporó al SDK oficial y el proyecto original siguió por su cuenta.
 
-### 3.1. Instancia del servidor
+El código vive en el paquete `MCP/sensorhub_mcp/`, separado en módulos (`mcp_app.py`, `tools/`, `resources.py`, `mqtt_client.py`, `influx_client.py`, `devices.py`, `config.py`, `timeutils.py`, `main.py`). El criterio general es **usar el mecanismo que el estándar MCP provee para cada cosa** en lugar de resolverla con una tool o con código propio: descripciones y validación en el esquema, errores con `isError`, contexto fijo como Resource, preguntas al usuario con elicitation, logs por el protocolo.
+
+### 3.1. Instancia del servidor (`mcp_app.py`)
 
 ```python
-from mcp.server.fastmcp import FastMCP
-
-mcp = FastMCP("SensorHub", host=MCP_HOST, port=MCP_PORT)
-mcp.settings.streamable_http_path = MCP_HTTP_PATH
+mcp = FastMCP(
+    "SensorHub",
+    instructions=INSTRUCTIONS,
+    host=MCP_HOST, port=MCP_PORT, streamable_http_path=MCP_HTTP_PATH,
+    stateless_http=MCP_STATELESS_HTTP,
+    lifespan=lifespan,
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=MCP_ALLOWED_HOSTS,
+        allowed_origins=MCP_ALLOWED_ORIGINS,
+    ),
+)
 ```
 
-Es el objeto central: registra las tools, gestiona el ciclo de vida y expone la configuración del transporte (host, puerto y path del endpoint HTTP, en este caso `/mcp`).
+- **`instructions`:** texto que el cliente le entrega al modelo al conectarse, con el contexto que vale para todas las tools (qué es un `device_id`, cuándo usar `resolve_device_id`, que existe el Resource de tipos). Es el lugar estándar para esa guía, en vez de repetirla en cada docstring.
+- **`lifespan`:** hook de arranque y cierre del servidor. Crea una sola vez el cliente de InfluxDB (con su pool de conexiones HTTP) y lo cierra al apagar el servidor; las tools lo obtienen desde el contexto (`ctx.request_context.lifespan_context`). El cliente MQTT, en cambio, se sigue creando por llamada a propósito (sección 4).
+- **`transport_security`:** la especificación de Streamable HTTP pide validar los encabezados `Host` y `Origin` para evitar ataques de *DNS rebinding* (que una página web maliciosa abierta en el navegador le hable al servidor local). El SDK lo activa por su cuenta solo cuando el servidor escucha en `localhost`; como el contenedor escucha en `0.0.0.0`, se activa explícitamente con listas configurables. Un `Host` no permitido recibe 421 y un `Origin` no permitido, 403.
+- **`stateless_http`:** en modo stateless cada petición se atiende sin sesión, lo que permite correr varias réplicas del servidor detrás de un balanceador. Está desactivado por defecto porque sin sesión el servidor no recibe las capacidades del cliente y no puede usar elicitation (sección 3.6); se activa con `MCP_STATELESS_HTTP=true` cuando haga falta escalar.
+- **Logging por el protocolo:** la especificación pide que un servidor que envía logs (`notifications/message`) declare la capacidad `logging` y atienda `logging/setLevel`. FastMCP no lo hace por sí solo, así que `mcp_app.py` registra ese handler en el servidor de bajo nivel y guarda el nivel elegido **por sesión** (por defecto `info`). Las tools envían sus mensajes con el helper `log(ctx, nivel, mensaje)`, que respeta ese nivel.
 
-### 3.2. Definición de Tools
+### 3.2. Definición de Tools (`tools/`)
 
 ```python
-@mcp.tool()
-def get_current_temperature(device_id: str) -> str:
+@mcp.tool(annotations=read_only("Clima actual de un sensor"))
+async def get_current_climate(device_id: DeviceIdParam, ctx: Context) -> str:
     """
-    Obtiene la temperatura actual ... para un sensor DHT dado su ID exacto.
-    Args:
-        device_id: Identificador exacto del sensor.
+    Obtiene la temperatura y la humedad actuales de un sensor DHT, con la
+    hora de la lectura. Si el usuario dio el device_id del sensor, usarlo
+    directamente; si nombró el sensor por un lugar o un apodo ("el living"),
+    llamar primero a resolve_device_id.
     """
+    device_id = await validate_device_id(device_id, "dht", "sensor DHT")
+    retained = await run_blocking(fetch_mqtt_retained, f"sensorhub/dht/{device_id}/telemetry")
     ...
 ```
 
-- El **decorador** `@mcp.tool()` registra la función como una capacidad invocable por el LLM.
-- Los **type hints** de los parámetros (`device_id: str`) se traducen automáticamente a **JSON Schema**, que es lo que el LLM recibe para saber qué argumentos puede pasar.
-- El **docstring** se convierte en la descripción de la tool: es el texto que el LLM lee para decidir *cuándo* usarla, por lo que su redacción es tan importante como el código en sí.
-- El **valor de retorno** (en este caso un `str` en lenguaje natural, no un JSON crudo) es lo que el modelo recibe como resultado de la ejecución. Este patrón — devolver una oración ya formateada en vez de datos crudos — reduce el trabajo de interpretación que le queda al LLM.
+- El **decorador** `@mcp.tool()` registra la función como una capacidad invocable por el LLM, y el **docstring** se convierte en la descripción de la tool: es el texto que el LLM lee para decidir *cuándo* usarla.
+- **Parámetros descritos en el esquema:** cada parámetro se declara con `Annotated[tipo, Field(description=..., ...)]` (los tipos compartidos están en `tools/common.py`). Así la descripción de cada parámetro y sus restricciones viajan en el **JSON Schema** que recibe el modelo, y el SDK rechaza argumentos inválidos antes de ejecutar la tool: el `device_id` tiene un patrón que excluye comillas y operadores, `device_type` es un `enum` (`dht`, `pir`, `switch`) y las fechas son de tipo `datetime` (formato `date-time`, ISO 8601). La sección `Args:` del docstring no cumple ese papel: no se publica como descripción de los parámetros.
+- **Anotaciones de la tool** (`ToolAnnotations`): todas las tools actuales declaran `readOnlyHint=True`, `destructiveHint=False`, `idempotentHint=True` y `openWorldHint=False`, más un `title` legible. Los clientes usan estas pistas, por ejemplo, para pedir o no confirmación antes de invocar; van a ser determinantes cuando exista `set_switch_state`, que es destructiva.
+- **Errores con `isError`:** una falla de ejecución (dispositivo no registrado, rango de fechas invertido, InfluxDB caído, descripción no identificada) se informa lanzando `ToolError`, que el SDK convierte en un resultado con `isError: true`. Así el modelo sabe que la llamada falló y puede corregirse, en lugar de tomar el mensaje como un dato. "No hay lecturas en ese rango" **no** es un error: es una respuesta válida.
+- **Tools asíncronas:** el SDK ejecuta las tools síncronas directamente dentro de su bucle de eventos, de modo que mientras una espera (hasta 2 s por el mensaje retenido, o una consulta a InfluxDB) el servidor no atiende a ningún otro cliente. Por eso las tools son `async` y el I/O bloqueante se ejecuta en un hilo aparte con `run_blocking` (`anyio.to_thread`). Medido: tres llamadas concurrentes que esperan 2 s cada una terminan en 2,06 s en total, en lugar de unos 6 s.
+- El **valor de retorno** es una oración en lenguaje natural, no un JSON crudo: reduce el trabajo de interpretación que le queda al LLM. El SDK además la publica como salida estructurada (`structuredContent` con un campo `result`).
+- **Validación del `device_id`:** el `device_id` se inserta dentro del texto de las consultas Flux (y en los tópicos MQTT). Como ese valor lo redacta el LLM a partir del mensaje del usuario, un valor con comillas y operadores de Flux podría cerrar el filtro y agregar instrucciones propias (inyección de consultas): leer datos de otros dispositivos o, dado que el servidor usa el token de administrador, escribir puntos falsos con `to()`. Además del patrón del esquema, `validate_device_id` lleva el id a su forma canónica (minúsculas y MAC sin separadores, `canonical_device_id`), lo valida con `is_safe_device_id` y verifica que esté registrado con el tipo de la tool (`find_registered_device`), de modo que un id desconocido se informa como tal y no como "no hay datos" (ver 06, sección 2.5). Las fechas se convierten a un formato fijo en vez de insertarse tal cual. Como mejora queda usar un token de InfluxDB de solo lectura.
 
 ### 3.3. Clientes hacia los backends del stack
 
-El servidor mantiene helpers de conexión hacia los dos sistemas con los que necesita hablar (ver sección 2):
+- `InfluxDBClient` (paquete `influxdb-client`, en `influx_client.py`): ejecuta las consultas Flux contra el bucket de InfluxDB. Se crea una vez en el lifespan; las consultas reutilizadas por las tools (`query_latest_climate`, `query_field_aggregate`, `query_latest_telemetry`) reciben ese cliente como primer argumento.
+- `paho.mqtt.client` (paquete `paho-mqtt`, en `mqtt_client.py`): hoy se usa para leer mensajes retenidos con `fetch_mqtt_retained` (sección 4); más adelante servirá también para publicar comandos y esperar la confirmación de los actuadores en el camino de comando.
 
-```python
-def get_influx_client() -> InfluxDBClient: ...
-def get_mqtt_client(client_id: str = "mcp_client") -> mqtt.Client: ...
-```
-
-- `InfluxDBClient` (paquete `influxdb-client`): ejecuta las consultas Flux contra el bucket de InfluxDB para el camino de lectura.
-- `paho.mqtt.client` (paquete `paho-mqtt`): cliente MQTT ya inicializado, pensado para publicar comandos y suscribirse a confirmaciones de actuadores en el camino de comando.
+Ambas bibliotecas son síncronas; por eso las tools las ejecutan con `run_blocking` (sección 3.2).
 
 ### 3.4. Configuración por variables de entorno
 
-Siguiendo el mismo esquema de parametirzado como en los demas componentes del stack, toda la configuración se carga con `python-dotenv` desde un archivo `.env` (excluido de Git), versionado con `.env.example` documentando las claves esperadas:
+Siguiendo el mismo esquema de parametrizado que los demás componentes del stack, toda la configuración se carga con `python-dotenv` desde un archivo `.env` (excluido de Git), versionado con `.env.example` documentando las claves esperadas:
 
 | Variable | Propósito |
 | :--- | :--- |
 | `MQTT_BROKER_HOST` / `MQTT_BROKER_PORT` | Dirección del broker EMQX |
 | `INFLUXDB_URL` / `TOKEN` / `ORG` / `BUCKET` | Credenciales y ubicación de la base de series temporales |
 | `MCP_HOST` / `MCP_PORT` / `MCP_HTTP_PATH` | Bind del servidor MCP y path del endpoint Streamable HTTP |
+| `MCP_STATELESS_HTTP` | Modo stateless (por defecto `false`; ver sección 3.1) |
+| `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` | Hosts y orígenes aceptados (protección contra DNS rebinding); admiten el comodín de puerto `host:*`. Para exponer el servidor con un túnel hay que agregar su dominio |
+| `DEVICE_REGISTRY_PATH` (opcional) | Ruta del registro de dispositivos; por defecto, `devices.csv` en la raíz de `MCP/` |
 
-### 3.5. Punto de entrada y transporte
+### 3.5. Punto de entrada y transporte (`main.py`)
 
 ```python
-if __name__ == "__main__":
+from . import resources, tools  # registran resources y tools al importarse
+from .mcp_app import mcp
+
+def main() -> None:
     mcp.run(transport="streamable-http")
 ```
 
-Arranca el servidor HTTP embebido del SDK, exponiendo el endpoint MCP en `http://<MCP_HOST>:<MCP_PORT><MCP_HTTP_PATH>` (por defecto `/mcp`), listo para que un cliente compatible (por ejemplo un chat con soporte MCP) se conecte.
+Se ejecuta con `python -m sensorhub_mcp` (o como contenedor, ver `MCP/README.md`). Importar `resources` y `tools` antes de `mcp.run()` es lo que los registra: sin ese import, ninguno quedaría expuesto aunque el código exista. `mcp.run()` arranca el servidor HTTP embebido del SDK, exponiendo el endpoint MCP en `http://<MCP_HOST>:<MCP_PORT><MCP_HTTP_PATH>` (por defecto `/mcp`).
+
+### 3.6. Resource y elicitation
+
+- **Resource `sensorhub://device-types`** (`resources.py`): catálogo fijo de tipos de dispositivo (qué mide cada uno y qué tools lo consultan), en JSON. Es contexto de solo lectura, no una acción con argumentos, por eso es un Resource y no una tool (06, sección 2.2). Los `device_id` concretos **no** se exponen así: crecen con cada dispositivo y se resuelven con `resolve_device_id`.
+- **Elicitation en `resolve_device_id`:** si la descripción no coincide con ningún dispositivo y el cliente declaró la capacidad `elicitation`, el servidor le pide al usuario, durante la misma llamada, que elija entre los dispositivos registrados (un campo con `enum` de nombres amigables; los esquemas de elicitation solo admiten campos primitivos). Si el usuario elige, la tool devuelve ese `device_id`; si el cliente no soporta elicitation, el usuario cancela o el servidor corre en modo stateless, la tool responde con `isError` y el modelo le pregunta al usuario. Es el mecanismo estándar para pedir un dato al usuario desde el servidor, en lugar de devolver una pregunta como si fuera un resultado.
 
 ---
 
@@ -116,9 +146,9 @@ Arranca el servidor HTTP embebido del SDK, exponiendo el endpoint MCP en `http:/
 
 Las decisiones documentadas en [[03. Contrato de Mensajería MQTT|03-Contrato-de-Mensajeria-MQTT]] (sección 6: qué topics tienen `retain`, qué payloads llevan `ts`) no son un detalle de infraestructura aislado del servidor MCP — determinan directamente **qué le conviene hacer a cada tool** para resolver una consulta. No es lo mismo diseñar una tool de lectura cuando el único dato confiable vive en InfluxDB, que cuando el propio broker ya guarda "el último valor conocido, con su hora real" accesible por una simple suscripción.
 
-### El caso concreto de `get_current_temperature`
+### El caso concreto de `get_current_temperature` (hoy `get_current_climate`)
 
-Cuando se diseñó originalmente esta tool (ver sección 3.2), el tópico `dht/telemetry` tenía `retain=false` y el payload no llevaba `ts`. En ese contexto, consultar InfluxDB era la única opción razonable:
+Cuando se diseñó originalmente esta tool, que solo devolvía la temperatura, el tópico `dht/telemetry` tenía `retain=false` y el payload no llevaba `ts`. En ese contexto, consultar InfluxDB era la única opción razonable:
 
 - Sin `retain`, suscribirse al tópico no garantizaba recibir nada — el dispositivo solo publica cada N segundos, y un suscriptor nuevo podía quedarse esperando sin ningún valor.
 - Aunque hubiera tenido `retain`, sin `ts` en el payload no había forma de saber si ese último valor retenido tenía 2 segundos o 10 horas (ver el análisis completo en 03, sección 6, subsección DHT).
@@ -135,12 +165,19 @@ Con la decisión actual (DHT con `retain=true`, payload con `ts` real en miliseg
 
 Este orden está invertido respecto al diseño original a propósito: antes, ir primero por MQTT no tenía ningún sentido (no había nada confiable que leer ahí); ahora, es la vía más barata y más rápida para el caso común ("¿cuál es la temperatura ahora?"), y InfluxDB queda como respaldo para lo que un simple "último valor" no puede responder.
 
+**Cómo quedó implementado.** La tool pasó a llamarse `get_current_climate` y devuelve temperatura y humedad juntas, porque vienen en el mismo payload (ver 06, sección 3.1). Sigue el orden anterior con estos valores concretos:
+
+- `fetch_mqtt_retained` se suscribe al tópico en cada llamada y espera el mensaje retenido como máximo 2 s (`MQTT_SUBSCRIBE_TIMEOUT_SECONDS`). Si no llega, o si el payload no trae `temperature`, `humidity` y `ts`, la tool consulta el último punto en InfluxDB (últimas 24 h).
+- Si el mensaje retenido llega pero su `ts` tiene más de 30 s (`MQTT_STALE_AFTER_SECONDS`), la tool **no** cae a InfluxDB: devuelve ese valor con su hora y agrega la advertencia de que el sensor podría estar desconectado. InfluxDB tendría el mismo último punto, así que consultarlo no daría un dato más nuevo; lo útil es avisar la antigüedad.
+
+Medido sobre el stack local con los simuladores, la lectura por mensaje retenido responde con una mediana de ≈ 4,5 ms, contra ≈ 16 a 44 ms de las tools que consultan InfluxDB.
+
 ### Por qué esto no es automático para cualquier tool
 
 Esta misma lógica **no aplica igual a todas las tools** — depende pura y exclusivamente de qué `retain`/`ts` tiene el tópico del que esa tool necesita leer (ver el "Resumen de decisiones por dispositivo" en 03, sección 6):
 
 - Una tool que preguntara *"¿cuál fue el último movimiento del PIR?"* no podría aplicar este mismo patrón hoy: `pir/telemetry` mantiene `retain=false`, así que no hay nada retenido para leer por suscripción. Esa tool seguiría dependiendo de InfluxDB (o, alternativamente, de mantener un último valor en memoria del propio proceso del servidor MCP si se suscribe de forma persistente al tópico desde que arranca).
-- Una tool sobre el estado del switch (`switch/telemetry`, `retain=true` desde siempre, y ya con `ts`) sí podría aplicar el mismo patrón que `get_current_temperature`.
+- Una tool sobre el estado del switch (`switch/telemetry`, `retain=true` desde siempre, y ya con `ts`) sí podría aplicar el mismo patrón que `get_current_climate`.
 - Una tool sobre disponibilidad (`status`, `retain=true`) también podría — con la salvedad de que la mitad "offline" de ese canal (el Last Will) no trae `ts` propio, así que esa rama específica debería interpretarse con la hora de recepción del mensaje en el propio servidor MCP, no con un campo del payload (ver 03, sección 6, subsección Status).
 
 En resumen: antes de decidir cómo debe leer una tool nueva, hay que mirar primero qué garantías tiene el tópico MQTT del que depende — `retain`, QoS y si el payload trae `ts` — porque esas tres decisiones, tomadas en el Stack, son las que determinan si "leer por MQTT" es una opción válida o si InfluxDB sigue siendo la única fuente confiable.

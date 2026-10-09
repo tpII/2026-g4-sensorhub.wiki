@@ -20,7 +20,7 @@ El ecosistema se estructura en 5 capas claramente desacopladas:
 flowchart TD
     C1["**Capa 1: Interfaz de Usuario**<br/>Chat LLM / Asistente de IA (Claude, etc.)"]
 
-    C2["**Capa 2: Servidor MCP**<br/>Tools: list_devices · get_state · set_switch ···"]
+    C2["**Capa 2: Servidor MCP**<br/>Tools: resolve_device_id · get_current_climate · get_climate_at · get_climate_trend ···"]
 
     C3["**Capa 3: Persistencia TSDB**<br/>InfluxDB v2<br/>(Almacenamiento con series temporales)"]
 
