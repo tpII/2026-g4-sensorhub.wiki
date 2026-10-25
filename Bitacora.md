@@ -79,3 +79,18 @@ La v2 implementa la revisión 2026-07-28 de la especificación ([cambios](https:
 - **Preguntas al usuario (elicitation):** el protocolo pasa a ser sin estado y la elicitation se resuelve con el patrón *multi round-trip*: el servidor responde que necesita un dato (`InputRequiredResult`), el cliente se lo pregunta al usuario y reintenta la llamada con la respuesta, sin necesidad de una sesión. Implementamos la elicitation de `resolve_device_id` con los *resolvers* del SDK, que eligen solos el mecanismo según la versión del protocolo que negocia el cliente: *multi round-trip* con la 2026-07-28 y una solicitud `elicitation/create` con las anteriores. Así el servidor sigue atendiendo a clientes de revisiones anteriores, desde la 2024-11-05. La probamos con clientes de ambas generaciones.
 
 El detalle está en la página 05, secciones 3 y 3.6.
+
+## Semana del 19 al 25 de octubre
+
+Implementacion del firmware: En las primeras semanas del proyecto, antes de establecer algunos de las primeros objetivos y decisiones ya se habia comenzado a trabajar en una versión inicial del firmware local, sin incorporar al repositorio, donde ya se tenia definida la estructura de los topicos y los tipos de dispositivo, pero era anterior a varias decisiones claves que se tomaron después: el `ts` en los payloads con la hora sincronizada por NTP, y el QoS y el `retain` definidos por dispositivo según la página 03. Esta semana se retomó el desarrollo del firmware para los 3 dispositivos (compartido) y se alineó con el resto de la propuesta: cada dispositivo declara su propio QoS y `retain`, los nodos sincronizan la hora por SNTP al arrancar, y todos los mensajes salen con `ts` en el payload. También se sumaron respuestas visuales con el LED de la placa, para conocer el estado sin tener el monitor serie conectado (si está conectado al WiFi y cuándo envía o recibe un mensaje MQTT), y se mejoraron los logs. El detalle de la implementación quedó en la página [[07. Firmwares y Dispositivos ESP32|07-Firmwares-y-Dispositivos-ESP32]].
+
+Con el firmware terminado se armaron los tres ESP en una protoboard, cada uno con un dispositivo asignado (DHT, PIR y un switch con un relé), y se verificó que los tópicos se publican correctamente contra el stack.
+
+Una de las dificultades mas interesantes que aparecio durante el proceso:
+
+- Algunas placas ESP32-C3 SuperMini, sobre todo las de menor calidad, tardaban mucho en conectarse al WiFi o no lo lograban: el log mostraba que el router no respondía a la autenticación. El problema era la potencia de transmisión de la antena, porque estas placas no transmiten bien a la potencia máxima. Se dejó configurable en el firmware y, al bajarla, las placas empezaron a conectarse enseguida.
+
+
+![Los tres ESP armados en la protoboard: ESP32-C3 con PIR, ESP32 con switch y relé, y ESP32-C3 con DHT](images/protoboard-firmware-2026-10.png)
+
+A la izquierda podemos notar un esp32c3 super-mini, haciendo de nodo PIR, en medio un ESP32s, haciendo de switch conectado al relay. Y por ulitmo en la parte derecha de la imagen otro esp32c3 conectado al DHT11 para nodo sensor de temperatura y humedad.

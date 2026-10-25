@@ -220,7 +220,7 @@ Hay dos detalles importantes:
 | Estado | Patrón | Quién lo avisa |
 | :--- | :--- | :--- |
 | Sin WiFi (arrancando o tras una caída) | Parpadeo de 1 vez por segundo (500 ms encendido / 500 ms apagado) | `WIFI_EVENT_STA_DISCONNECTED` → `led_mgr_set_wifi_connected(false)` |
-| Se conecta al WiFi (obtiene IP) | 3 parpadeos de 500 ms encendido / 1 s apagado (~4,5 s) y queda apagado | `IP_EVENT_STA_GOT_IP` → `led_mgr_set_wifi_connected(true)` |
+| Se conecta al WiFi (obtiene IP) | 3 parpadeos en ~1 s (150 ms encendido / 183 ms apagado) y queda apagado | `IP_EVENT_STA_GOT_IP` → `led_mgr_set_wifi_connected(true)` |
 | Mensaje MQTT enviado o recibido | Destello corto de 50 ms | `mqtt_mgr_publish_with_flags()`, el `{"online":true}` y `MQTT_EVENT_DATA` → `led_mgr_notify_activity()` |
 
 El pin y el nivel activo se definen por chip en `app_config.h` (`CONFIG_STATUS_LED_PIN`, `CONFIG_STATUS_LED_ACTIVE_LEVEL`). Los parpadeos los hace una tarea propia (`led_task`) que espera **notificaciones de tarea** (`xTaskNotify` / `xTaskNotifyWait`): así, quien avisa nunca se bloquea esperando al LED; en particular, el handler de eventos del WiFi y la tarea de MQTT. Sin WiFi, la espera tiene un timeout de 500 ms que marca el ritmo del parpadeo; con WiFi, la tarea duerme hasta el próximo evento.
