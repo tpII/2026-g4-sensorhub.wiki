@@ -51,6 +51,7 @@ El código sigue el principio de responsabilidad única: `main.c` solo orquesta,
 ```text
 Firmwares/sensorHub/
 ├── CMakeLists.txt             # Proyecto ESP-IDF; propaga DEVICE_TYPE al build
+├── sdkconfig.defaults         # Opciones de Kconfig del proyecto (sdkconfig y dependencies.lock se generan en el build)
 └── main/
     ├── CMakeLists.txt         # Fuentes, dependencias y chequeo de versión de ESP-IDF
     ├── idf_component.yml      # Dependencias externas (esp-idf-lib/dht)
