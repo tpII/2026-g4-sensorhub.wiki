@@ -60,6 +60,7 @@ Firmwares/sensorHub/
     ├── system_mgr.h / .c      # NVS, servicio de ISR de GPIO, identidad y tópicos
     ├── wifi_mgr.h / .c        # Conexión WiFi en modo estación con reconexión automática
     ├── time_mgr.h / .c        # Sincronización horaria por SNTP (campo "ts" de los payloads)
+    ├── led_mgr.h / .c         # LED de estado: WiFi y actividad MQTT
     ├── mqtt_mgr.h / .c        # Cliente MQTT: conexión, LWT, publish, subscribe
     ├── sensor_service.h / .c  # Despachador: arranca el device según el tipo compilado
     └── devices/
@@ -75,11 +76,12 @@ Firmwares/sensorHub/
 | `CMakeLists.txt` (raíz) | Declara el proyecto ESP-IDF. | `project(sensorHub)`; copia `-DDEVICE_TYPE` a una variable de entorno para que llegue al componente `main`. |
 | `main/CMakeLists.txt` | Registra el componente `main`. | `idf_component_register(SRCS ... REQUIRES ...)`; aborta si ESP-IDF no es 5.x; define `CONFIG_DEVICE_TYPE` a partir de `DEVICE_TYPE`. |
 | `main/idf_component.yml` | Dependencias que descarga el *IDF Component Manager*. | `esp-idf-lib/dht` (queda en `managed_components/`). |
-| `app_config.h` | Parámetros globales, independientes del sensor. | `CONFIG_WIFI_SSID/PASS`, `CONFIG_SELECTED_PROTOCOL`, `CONFIG_BROKER_URI` (se arma con el protocolo y el host), `CONFIG_MQTT_TOPIC_PREFIX`, `CONFIG_DEVICE_TYPE`, `CONFIG_NTP_SERVER`. |
+| `app_config.h` | Parámetros globales, independientes del sensor. | `CONFIG_WIFI_SSID/PASS`, `CONFIG_WIFI_MAX_TX_POWER`, `CONFIG_SELECTED_PROTOCOL`, `CONFIG_BROKER_URI` (se arma con el protocolo y el host), `CONFIG_MQTT_TOPIC_PREFIX`, `CONFIG_DEVICE_TYPE`, `CONFIG_NTP_SERVER`, `CONFIG_STATUS_LED_PIN/ACTIVE_LEVEL` (por chip). |
 | `main.c` | Orquestador del arranque. | `app_main()`. |
 | `system_mgr.c` | Inicialización base del sistema e identidad. | `system_init()`, `system_get_device_id()`, `system_get_telemetry_topic()`, `system_get_command_topic()`, `system_get_status_topic()`. |
 | `wifi_mgr.c` | Conexión WiFi STA. | `wifi_mgr_init()`, `wifi_mgr_wait_connected()`, `wifi_event_handler()` (privado). |
 | `time_mgr.c` | Hora real por SNTP. | `time_mgr_init()`, `time_mgr_is_synced()`, `time_mgr_now_ms()`. |
+| `led_mgr.c` | LED de estado. | `led_mgr_init()`, `led_mgr_set_wifi_connected()`, `led_mgr_notify_activity()`, `led_task()` (privada). |
 | `mqtt_mgr.c` | Cliente MQTT y presencia (LWT). | `mqtt_mgr_init()`, `mqtt_mgr_wait_connected()`, `mqtt_mgr_publish_with_flags()`, `mqtt_mgr_subscribe()`, `mqtt_mgr_set_on_message_callback()`, `mqtt_event_handler()` (privado). |
 | `sensor_service.c` | Despacha al device correcto. | `sensor_service_start()`. |
 | `devices/*.h` | Configuración de hardware y MQTT de cada device. | Pines por `TARGET` (`CONFIG_DHT_PIN`, `CONFIG_PIR_PIN`, `CONFIG_SWITCH_PIN`), niveles activos, intervalo de muestreo, QoS y retain de sus canales (`CONFIG_<DEVICE>_TELEMETRY_QOS/RETAIN`, `CONFIG_SWITCH_COMMAND_QOS`). |
@@ -124,6 +126,7 @@ Los tres devices se compilan siempre; `CONFIG_DEVICE_TYPE` solo decide cuál se 
 ```text
 app_main()
  ├─ 1. system_init()             NVS, servicio ISR, device_id, tópicos
+ │     led_mgr_init()            LED de estado: parpadea cada 1 s hasta que haya WiFi
  ├─ 2. wifi_mgr_init()           arranca el WiFi (asíncrono)
  │     wifi_mgr_wait_connected(60 s)
  ├─ 3. time_mgr_init(15 s)       arranca SNTP y espera la primera sincronización (no fatal)
@@ -178,6 +181,7 @@ Definida en `wifi_mgr.c`. Configura el ESP32 como **estación** (STA, cliente de
 | `esp_wifi_set_mode(WIFI_MODE_STA)` | Modo estación. |
 | `esp_wifi_set_config(WIFI_IF_STA, &wifi_config)` | Carga SSID y contraseña desde `app_config.h`. |
 | `esp_wifi_start()` | Arranca el driver. Genera el evento `WIFI_EVENT_STA_START`. |
+| `esp_wifi_set_max_tx_power(CONFIG_WIFI_MAX_TX_POWER)` | Solo si `CONFIG_WIFI_MAX_TX_POWER` no es `0`. Limita la potencia de transmisión (unidad: 0,25 dBm; `44` = 11 dBm). Algunas placas ESP32-C3 SuperMini clon, por su antena o su alimentación, no logran autenticar con la potencia máxima: el log muestra `Desconectado (reason=2)` (`WIFI_REASON_AUTH_EXPIRE`, el router no responde a la autenticación). Bajar la potencia suele resolverlo. |
 
 > **`esp_event_handler_instance_register(event_base, event_id, event_handler, event_handler_arg, instance)`**
 > - `event_base`: familia del evento (`WIFI_EVENT`, `IP_EVENT`).
@@ -210,6 +214,18 @@ Hay dos detalles importantes:
 **`wifi_mgr_wait_connected(timeout_ticks)`** bloquea con `xEventGroupWaitBits()` hasta que se active `WIFI_CONNECTED_BIT` o venza el plazo; devuelve `ESP_OK` o `ESP_ERR_TIMEOUT`. Mismo patrón que `mqtt_mgr_wait_connected()`.
 
 **De vuelta en `app_main`**, `wifi_mgr_wait_connected(pdMS_TO_TICKS(60000))` espera la IP. No hay sondeo: la tarea `main` queda bloqueada sin consumir CPU, lo que deja a las tareas de WiFi completar la conexión, y se despierta en cuanto llega `IP_EVENT_STA_GOT_IP`. Si pasa 1 minuto sin IP, devuelve `ESP_ERR_TIMEOUT` y el `ESP_ERROR_CHECK` **reinicia** el chip: si el router estaba apagado, el nodo simplemente vuelve a intentar desde cero; si el driver o la placa quedaron en un estado inconsistente, el reinicio lo recupera. Este timeout aplica solo al arranque: una vez conectado, las caídas de WiFi las maneja el handler reintentando sin reiniciar.
+
+**LED de estado (`led_mgr`).** Sirve para conocer el estado de la placa sin el monitor serie. Se inicia justo después de `system_init()`, y `wifi_mgr` y `mqtt_mgr` le avisan los eventos:
+
+| Estado | Patrón | Quién lo avisa |
+| :--- | :--- | :--- |
+| Sin WiFi (arrancando o tras una caída) | Parpadeo de 1 vez por segundo (500 ms encendido / 500 ms apagado) | `WIFI_EVENT_STA_DISCONNECTED` → `led_mgr_set_wifi_connected(false)` |
+| Se conecta al WiFi (obtiene IP) | 3 parpadeos de 500 ms encendido / 1 s apagado (~4,5 s) y queda apagado | `IP_EVENT_STA_GOT_IP` → `led_mgr_set_wifi_connected(true)` |
+| Mensaje MQTT enviado o recibido | Destello corto de 50 ms | `mqtt_mgr_publish_with_flags()`, el `{"online":true}` y `MQTT_EVENT_DATA` → `led_mgr_notify_activity()` |
+
+El pin y el nivel activo se definen por chip en `app_config.h` (`CONFIG_STATUS_LED_PIN`, `CONFIG_STATUS_LED_ACTIVE_LEVEL`). Los parpadeos los hace una tarea propia (`led_task`) que espera **notificaciones de tarea** (`xTaskNotify` / `xTaskNotifyWait`): así, quien avisa nunca se bloquea esperando al LED; en particular, el handler de eventos del WiFi y la tarea de MQTT. Sin WiFi, la espera tiene un timeout de 500 ms que marca el ritmo del parpadeo; con WiFi, la tarea duerme hasta el próximo evento.
+
+El LED queda **deshabilitado** en dos casos: si el chip no tiene un LED simple definido (`GPIO_NUM_NC`; las placas S2/S3/C6/H2 traen un LED RGB direccionable) o si el nodo es un `switch` cuyo actuador usa el mismo pin (en el C3 SuperMini y el DevKit ESP32, el LED integrado es justamente el pin del switch por defecto). En ese caso el LED muestra el estado del switch y no el de la conexión.
 
 ### 5.3. `time_mgr_init()`: sincronización horaria (SNTP)
 
@@ -399,8 +415,7 @@ Liberar siempre ambas cosas (texto y árbol) es importante: estas funciones se e
  pir_isr_handler()  ── vTaskNotifyGiveFromISR() ──►  pir_task (bloqueada en ulTaskNotifyTake)
    (contexto ISR)                                            │
                                                             ▼
-                                             espera 50 ms (antirrebote)
-                                             descarta notificaciones acumuladas
+                                             espera 200 ms sin flancos (antirrebote)
                                              lee el nivel con gpio_get_level()
                                              si cambió → publica {"motion": ...}
 ```
@@ -408,7 +423,7 @@ Liberar siempre ambas cosas (texto y árbol) es importante: estas funciones se e
 1. `pir_task` registra el handler con `gpio_isr_handler_add(CONFIG_PIR_PIN, pir_isr_handler, xTaskGetCurrentTaskHandle())`. Le pasa su propio *handle* como argumento para que la ISR sepa a qué tarea avisar.
 2. En el primer ciclo lee el nivel sin esperar, para publicar el estado inicial al arrancar.
 3. Después se bloquea en `ulTaskNotifyTake(pdTRUE, portMAX_DELAY)` sin consumir CPU.
-4. Ante un flanco, la ISR la despierta. La tarea espera `PIR_DEBOUNCE_MS` (50 ms) para que la señal se estabilice y vacía las notificaciones acumuladas con `ulTaskNotifyTake(pdTRUE, 0)`.
+4. Ante un flanco, la ISR la despierta. La tarea espera hasta que pasen `PIR_DEBOUNCE_MS` (200 ms) **sin ningún flanco nuevo**: repite `ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(PIR_DEBOUNCE_MS))` mientras siga recibiendo notificaciones. Así, un pulso más corto que 200 ms (ruido de alimentación o del cableado) se ignora: al terminar la espera, el nivel volvió al estado anterior y no se publica nada. Los PIR comerciales mantienen su salida por segundos, por lo que un cambio real nunca dura tan poco.
 5. Lee el pin y publica solo si el nivel difiere de `last_state`. Así, varios flancos de ruido producen una sola publicación.
 
 La ISR hace lo mínimo indispensable porque se ejecuta interrumpiendo cualquier otra cosa: no puede bloquearse, ni loguear, ni publicar por MQTT. Toda la lógica queda en la tarea.
@@ -465,6 +480,7 @@ Los pines se definen en el `.h` de cada device y dependen del `TARGET` de compil
 | DHT | `CONFIG_DHT_PIN` | GPIO 4 | GPIO 3 | S2/S3: 4 · C6: 3 · H2: 2 | En el C3 se eligió un pin libre de JTAG. |
 | PIR | `CONFIG_PIR_PIN` | GPIO 5 | GPIO 5 | GPIO 5 | Igual en todos los chips. |
 | Switch | `CONFIG_SWITCH_PIN` | GPIO 2 | GPIO 8 | GPIO 2 | En el C3 SuperMini es el LED integrado (*active-low*); en el DevKit ESP32, *active-high*. |
+| LED de estado | `CONFIG_STATUS_LED_PIN` (`app_config.h`) | GPIO 2 | GPIO 8 | Deshabilitado | Mismo LED integrado que el switch: en los nodos `switch` el LED de estado se deshabilita. |
 
 ---
 
@@ -480,6 +496,7 @@ Una vez terminado el arranque, las tareas principales que quedan corriendo son:
 | `mqtt_task` | `esp_mqtt_client_start()` | Conexión, keep-alive y reconexión MQTT. Ejecuta `mqtt_event_handler` y, por lo tanto, el callback del switch. |
 | `dht_task` | `dht_device_start()` | Solo en builds `dht`. |
 | `pir_task` | `pir_device_start()` | Solo en builds `pir`. |
+| `led_task` | `led_mgr_init()` | Patrones del LED de estado. No existe si el LED está deshabilitado. |
 | `IDLE` | FreeRTOS | Se ejecuta cuando ninguna otra tarea está lista. |
 
 Como el callback del switch corre dentro de `mqtt_task`, no debe bloquearse por mucho tiempo: mientras se ejecuta, el cliente MQTT no procesa otros mensajes ni el keep-alive.
