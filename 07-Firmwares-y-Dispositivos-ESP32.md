@@ -354,25 +354,25 @@ Liberar siempre ambas cosas (texto y árbol) es importante: estas funciones se e
 - **Payload**: `{"temperature":23.5,"humidity":46.0,"ts":1718000000000}` en el tópico `telemetry` (`ts` solo si la hora está sincronizada, ver 5.3).
 - **MQTT**: QoS 1 y **retain** (`CONFIG_DHT_TELEMETRY_QOS` / `CONFIG_DHT_TELEMETRY_RETAIN` en `dht_device.h`), para que un nuevo suscriptor reciba la última lectura sin esperar el próximo ciclo.
 
-**Configuración del pin.** Solo se llama a `gpio_set_pull_mode(CONFIG_DHT_PIN, GPIO_PULLUP_ONLY)`. El DHT usa un bus de **un solo cable** que debe reposar en nivel alto, por eso necesita pull-up. El resto (dirección del pin) lo maneja la librería en cada lectura: lo pone como salida *open-drain* para enviar el pulso de inicio y después como entrada para leer la respuesta. La pull-up interna del ESP32 es débil (unos 45 kΩ); con cables largos conviene una externa de 4,7 kΩ a 10 kΩ, que muchos módulos ya traen.
+**Configuración del pin.** Solo se llama a `gpio_set_pull_mode(CONFIG_DHT_PIN, GPIO_PULLUP_ONLY)`. El DHT usa un bus de **un solo cable** que debe reposar en nivel alto, por eso necesita pull-up. El resto (dirección del pin) lo maneja la librería en cada lectura: lo pone como salida *open-drain* para enviar el pulso de inicio y después como entrada para leer la respuesta.
 
 **Flujo de `dht_task`:**
 
 1. Elige el tipo de sensor según `CONFIG_SENSOR_TYPE`: `DHT_TYPE_DHT11`, o `DHT_TYPE_AM2301` para el DHT22 (la librería agrupa DHT21, DHT22, AM2302 y AM2321 bajo ese nombre).
 2. Espera 1 s (`vTaskDelay`) para que el sensor se estabilice después del encendido.
 3. En bucle:
-   1. Lee el sensor con `dht_read_float_data()`.
-   2. Redondea a un decimal y arma el JSON.
+   1. Lee el sensor con `dht_read_data()`, que entrega los valores en décimas como enteros.
+   2. Los divide por `10.0` y arma el JSON.
    3. Publica si MQTT está conectado; si no, descarta la lectura y lo registra en el log.
    4. Libera la memoria y duerme `CONFIG_SAMPLE_INTERVAL_MS`.
 
-> **`dht_read_float_data(dht_sensor_type_t sensor_type, gpio_num_t pin, float *humidity, float *temperature)`**
+> **`dht_read_data(dht_sensor_type_t sensor_type, gpio_num_t pin, int16_t *humidity, int16_t *temperature)`**
 > - `sensor_type`: modelo del sensor (`DHT_TYPE_DHT11`, `DHT_TYPE_AM2301`, `DHT_TYPE_SI7021`).
 > - `pin`: GPIO donde está conectada la línea de datos.
-> - `humidity` / `temperature`: punteros de salida, en % y °C.
+> - `humidity` / `temperature`: punteros de salida, en **décimas** de % y de °C (por ejemplo, `234` = 23,4 °C).
 > - Retorna `ESP_OK` si la lectura fue válida (incluye verificación de checksum).
 
-**Redondeo.** `(int)(temp * 10.0f + 0.5f) / 10.0` corre el decimal, suma 0,5 para redondear al más cercano en vez de truncar, descarta la parte fraccionaria y vuelve a la escala original. Para temperaturas negativas resta 0,5. Ejemplo: `23.46 → 234.6 + 0.5 = 235.1 → 235 → 23.5`.
+**Por qué enteros y no `float`.** El sensor transmite sus valores en décimas, y la librería también ofrece `dht_read_float_data()`, que solo los divide por 10 y devuelve un `float`. Pero `23.4` no tiene representación exacta en `float` (queda `23.3999996…`), y cJSON lo imprimiría con todos sus dígitos: `{"temperature":23.3999996185303}`. Leyendo el entero y dividiendo por `10.0` en `double`, cJSON imprime `23.4` sin necesidad de redondear ni truncar.
 
 ### 6.4. Sensor de movimiento: PIR (`pir_device.c`)
 
