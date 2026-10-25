@@ -24,7 +24,7 @@ Protocolo de red liviano diseñado bajo el patrón **Publicador / Subscriptor (P
 
 MQTT incluye mecanismos críticos para IoT:
 
-- **QoS (Quality of Service):** Garantía de entrega. SensorHub utilizara como piso **QoS 1** (*at least once*) para telemetría: asegura que los datos llegan aunque haya inestabilidad de red, aceptando la posibilidad de duplicados (manejados por idempotencia) y **QoS 2** para dispositivos que puedan ser de tipo Toggle, donde se requiera que si o si el mensaje llegue solo una vez.
+- **QoS (Quality of Service):** Garantía de entrega. SensorHub utilizara como piso **QoS 1** (*at least once*) para telemetría: asegura que los datos llegan aunque haya inestabilidad de red, aceptando la posibilidad de duplicados (manejados por idempotencia) y **QoS 2** para dispositivos que puedan ser de tipo Toggle, donde se requiera que si o si el mensaje llegue solo una vez. El switch actual no es de tipo Toggle: sus comandos son `on`/`off` explícitos e idempotentes (aplicar `on` dos veces deja el mismo estado), por lo que usa QoS 1 (ver [[03. Contrato de Mensajería MQTT|03-Contrato-de-Mensajeria-MQTT]]).
 - **Retain:** El broker guarda la última publicación de un tópico. Cualquier nuevo subscriptor recibe ese valor al instante, ideal para conocer el estado de actuadores o la disponibilidad de dispositivos sin esperar una nueva emisión.
 - **Last Will and Testament (LWT):** Al conectarse, cada ESP32 le deja al broker un mensaje preconfigurado (`{"online": false}`) que se publica automáticamente si la conexión TCP se corta de forma inesperada (corte de luz, caída del router). Esto permite detectar dispositivos caídos sin polling activo.
 

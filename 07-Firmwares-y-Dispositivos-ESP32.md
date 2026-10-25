@@ -58,6 +58,7 @@ Firmwares/sensorHub/
     ├── main.c                 # Punto de entrada: app_main()
     ├── system_mgr.h / .c      # NVS, servicio de ISR de GPIO, identidad y tópicos
     ├── wifi_mgr.h / .c        # Conexión WiFi en modo estación con reconexión automática
+    ├── time_mgr.h / .c        # Sincronización horaria por SNTP (campo "ts" de los payloads)
     ├── mqtt_mgr.h / .c        # Cliente MQTT: conexión, LWT, publish, subscribe
     ├── sensor_service.h / .c  # Despachador: arranca el device según el tipo compilado
     └── devices/
@@ -73,13 +74,14 @@ Firmwares/sensorHub/
 | `CMakeLists.txt` (raíz) | Declara el proyecto ESP-IDF. | `project(sensorHub)`; copia `-DDEVICE_TYPE` a una variable de entorno para que llegue al componente `main`. |
 | `main/CMakeLists.txt` | Registra el componente `main`. | `idf_component_register(SRCS ... REQUIRES ...)`; aborta si ESP-IDF no es 5.x; define `CONFIG_DEVICE_TYPE` a partir de `DEVICE_TYPE`. |
 | `main/idf_component.yml` | Dependencias que descarga el *IDF Component Manager*. | `esp-idf-lib/dht` (queda en `managed_components/`). |
-| `app_config.h` | Parámetros globales, independientes del sensor. | `CONFIG_WIFI_SSID/PASS`, `CONFIG_SELECTED_PROTOCOL`, `CONFIG_BROKER_URI` (se arma con el protocolo y el host), `CONFIG_MQTT_TOPIC_PREFIX`, `CONFIG_DEVICE_TYPE`. |
+| `app_config.h` | Parámetros globales, independientes del sensor. | `CONFIG_WIFI_SSID/PASS`, `CONFIG_SELECTED_PROTOCOL`, `CONFIG_BROKER_URI` (se arma con el protocolo y el host), `CONFIG_MQTT_TOPIC_PREFIX`, `CONFIG_DEVICE_TYPE`, `CONFIG_NTP_SERVER`. |
 | `main.c` | Orquestador del arranque. | `app_main()`. |
 | `system_mgr.c` | Inicialización base del sistema e identidad. | `system_init()`, `system_get_device_id()`, `system_get_telemetry_topic()`, `system_get_command_topic()`, `system_get_status_topic()`. |
 | `wifi_mgr.c` | Conexión WiFi STA. | `wifi_mgr_init()`, `wifi_mgr_wait_connected()`, `wifi_event_handler()` (privado). |
-| `mqtt_mgr.c` | Cliente MQTT y presencia (LWT). | `mqtt_mgr_init()`, `mqtt_mgr_wait_connected()`, `mqtt_mgr_publish()`, `mqtt_mgr_publish_with_flags()`, `mqtt_mgr_subscribe()`, `mqtt_mgr_set_on_message_callback()`, `mqtt_event_handler()` (privado). |
+| `time_mgr.c` | Hora real por SNTP. | `time_mgr_init()`, `time_mgr_is_synced()`, `time_mgr_now_ms()`. |
+| `mqtt_mgr.c` | Cliente MQTT y presencia (LWT). | `mqtt_mgr_init()`, `mqtt_mgr_wait_connected()`, `mqtt_mgr_publish_with_flags()`, `mqtt_mgr_subscribe()`, `mqtt_mgr_set_on_message_callback()`, `mqtt_event_handler()` (privado). |
 | `sensor_service.c` | Despacha al device correcto. | `sensor_service_start()`. |
-| `devices/*.h` | Configuración de hardware de cada device. | Pines por `TARGET` (`CONFIG_DHT_PIN`, `CONFIG_PIR_PIN`, `CONFIG_SWITCH_PIN`), niveles activos, intervalo de muestreo. |
+| `devices/*.h` | Configuración de hardware y MQTT de cada device. | Pines por `TARGET` (`CONFIG_DHT_PIN`, `CONFIG_PIR_PIN`, `CONFIG_SWITCH_PIN`), niveles activos, intervalo de muestreo, QoS y retain de sus canales (`CONFIG_<DEVICE>_TELEMETRY_QOS/RETAIN`, `CONFIG_SWITCH_COMMAND_QOS`). |
 | `devices/*.c` | Lógica de cada device. | `dht_device_start()`, `pir_device_start()`, `switch_device_start()` y sus tareas o callbacks. |
 
 ---
@@ -98,7 +100,7 @@ idf.py -DDEVICE_TYPE=pir build      # o DEVICE_TYPE=pir en el .env de Firmwares/
 2. `main/CMakeLists.txt` lo convierte en la macro de C `CONFIG_DEVICE_TYPE="pir"` con `target_compile_definitions`.
 3. Si no se define, `app_config.h` usa `"dht"` por defecto.
 
-Los tres devices se compilan siempre; `CONFIG_DEVICE_TYPE` solo decide cuál se **arranca** (ver sección 5.4). Los pines dependen del chip (`TARGET`), que ESP-IDF expone como `CONFIG_IDF_TARGET_ESP32C3`, `CONFIG_IDF_TARGET_ESP32`, etc.
+Los tres devices se compilan siempre; `CONFIG_DEVICE_TYPE` solo decide cuál se **arranca** (ver sección 5.5). Los pines dependen del chip (`TARGET`), que ESP-IDF expone como `CONFIG_IDF_TARGET_ESP32C3`, `CONFIG_IDF_TARGET_ESP32`, etc.
 
 ### 4.2. Qué pasa al encender el microcontrolador
 
@@ -114,7 +116,7 @@ Los tres devices se compilan siempre; `CONFIG_DEVICE_TYPE` solo decide cuál se 
 
 ## 5. Recorrido en Orden de Ejecución
 
-`app_main()` en `main.c` ejecuta cuatro pasos en secuencia. Cada uno usa `ESP_ERROR_CHECK(...)`:
+`app_main()` en `main.c` ejecuta cinco pasos en secuencia. Todos salvo la sincronización horaria (paso 3, que no es fatal) usan `ESP_ERROR_CHECK(...)`:
 
 > **`ESP_ERROR_CHECK(x)`**: macro de ESP-IDF que evalúa `x` (un `esp_err_t`) y, si no es `ESP_OK`, imprime el error, el archivo y la línea, y **aborta**. Abortar provoca un reinicio del chip. En este firmware eso significa que cualquier falla en el arranque se "reintenta" reiniciando el dispositivo.
 
@@ -123,9 +125,10 @@ app_main()
  ├─ 1. system_init()             NVS, servicio ISR, device_id, tópicos
  ├─ 2. wifi_mgr_init()           arranca el WiFi (asíncrono)
  │     wifi_mgr_wait_connected(60 s)
- ├─ 3. mqtt_mgr_init(device_id)  configura y arranca el cliente MQTT (asíncrono)
+ ├─ 3. time_mgr_init(15 s)       arranca SNTP y espera la primera sincronización (no fatal)
+ ├─ 4. mqtt_mgr_init(device_id)  configura y arranca el cliente MQTT (asíncrono)
  │     mqtt_mgr_wait_connected(10 s)
- └─ 4. sensor_service_start()    crea la tarea / registra el callback del device
+ └─ 5. sensor_service_start()    crea la tarea / registra el callback del device
        (app_main retorna; el firmware sigue en las otras tareas)
 ```
 
@@ -207,7 +210,26 @@ Hay dos detalles importantes:
 
 **De vuelta en `app_main`**, `wifi_mgr_wait_connected(pdMS_TO_TICKS(60000))` espera la IP. No hay sondeo: la tarea `main` queda bloqueada sin consumir CPU, lo que deja a las tareas de WiFi completar la conexión, y se despierta en cuanto llega `IP_EVENT_STA_GOT_IP`. Si pasa 1 minuto sin IP, devuelve `ESP_ERR_TIMEOUT` y el `ESP_ERROR_CHECK` **reinicia** el chip: si el router estaba apagado, el nodo simplemente vuelve a intentar desde cero; si el driver o la placa quedaron en un estado inconsistente, el reinicio lo recupera. Este timeout aplica solo al arranque: una vez conectado, las caídas de WiFi las maneja el handler reintentando sin reiniciar.
 
-### 5.3. `mqtt_mgr_init(client_id)`: cliente MQTT
+### 5.3. `time_mgr_init()`: sincronización horaria (SNTP)
+
+Definida en `time_mgr.c`. El ESP32 no tiene un reloj de tiempo real con batería: al arrancar su hora es 1970. Para que el campo `ts` de los payloads (regla 4 del [[contrato de mensajería|03-Contrato-de-Mensajeria-MQTT]]) sea confiable, el firmware sincroniza la hora por **SNTP** contra `CONFIG_NTP_SERVER` (`pool.ntp.org` por defecto, en `app_config.h`). Necesita IP, por eso va después del WiFi; y va antes de MQTT para que el primer `{"online":true}` ya salga con `ts`.
+
+| Llamada | Para qué |
+| :--- | :--- |
+| `ESP_NETIF_SNTP_DEFAULT_CONFIG(server)` | Macro con la configuración por defecto de SNTP para un servidor. |
+| `esp_netif_sntp_init(&config)` | Arranca el cliente SNTP. Queda corriendo en segundo plano y resincroniza periódicamente (cada 1 h, `CONFIG_LWIP_SNTP_UPDATE_DELAY` en `sdkconfig`). |
+| `esp_netif_sntp_sync_wait(timeout)` | Bloquea hasta la primera sincronización o hasta el timeout (15 s). Devuelve `ESP_OK` o `ESP_ERR_TIMEOUT`. |
+
+**No es fatal.** A diferencia del WiFi y MQTT, `app_main` no envuelve esta llamada en `ESP_ERROR_CHECK`: si no hay respuesta del servidor NTP, el nodo sigue funcionando y SNTP sigue reintentando en segundo plano.
+
+**API para los devices:**
+
+- `time_mgr_now_ms()`: hora actual en epoch de milisegundos (con `gettimeofday()`), o `0` si el reloj todavía no está sincronizado.
+- `time_mgr_is_synced()`: considera sincronizado el reloj si marca una fecha posterior al 1/1/2024; antes de la primera sincronización marca 1970.
+
+Cada device (y el `{"online":true}` de `mqtt_mgr`) agrega `ts` al payload **solo si** `time_mgr_now_ms()` devuelve un valor válido. Si no, lo omite y la regla de EMQX usa `now_timestamp()` por el `coalesce()`, el mismo respaldo que ya cubre al Last Will. Nunca se publica un `ts` de 1970.
+
+### 5.4. `mqtt_mgr_init(client_id)`: cliente MQTT
 
 Definida en `mqtt_mgr.c`. Recibe como `client_id` el `device_id`, así cada nodo tiene una identidad única ante el broker. Según el estándar MQTT, si se conecta un cliente con un `client_id` ya en uso, el broker desconecta al anterior; como `esp-mqtt` reconecta automáticamente, dos nodos con el mismo ID se expulsarían entre sí en bucle.
 
@@ -236,7 +258,7 @@ Definida en `mqtt_mgr.c`. Recibe como `client_id` el `device_id`, así cada nodo
 
 - **`MQTT_EVENT_CONNECTED`**:
   1. Marca `is_connected = true`.
-  2. Publica `{"online":true}` en el tópico `status`, con QoS 1 y retain, que reemplaza al LWT retenido de una caída anterior.
+  2. Publica `{"online":true,"ts":<epoch_ms>}` en el tópico `status`, con QoS 1 y retain, que reemplaza al LWT retenido de una caída anterior. El `ts` se omite si el reloj todavía no está sincronizado (ver 5.3).
   3. Si hay un tópico guardado en `s_subscribed_topic`, se vuelve a suscribir. Esto es lo que hace que el switch recupere su suscripción tras una reconexión.
   4. Setea `MQTT_CONNECTED_BIT`.
 - **`MQTT_EVENT_DISCONNECTED`**: `is_connected = false` y limpia el bit. `esp-mqtt` reintenta solo.
@@ -257,8 +279,7 @@ Definida en `mqtt_mgr.c`. Recibe como `client_id` el `device_id`, así cada nodo
 
 | Función | Comportamiento |
 | :--- | :--- |
-| `mqtt_mgr_publish(topic, data)` | Publica con **QoS 1** y sin retain. |
-| `mqtt_mgr_publish_with_flags(topic, data, qos, retain)` | Publica con QoS y retain explícitos. Devuelve `ESP_ERR_INVALID_STATE` si no hay conexión. |
+| `mqtt_mgr_publish_with_flags(topic, data, qos, retain)` | Publica con QoS y retain explícitos. Devuelve `ESP_ERR_INVALID_STATE` si no hay conexión. No hay una variante con valores por defecto: cada device pasa los suyos, definidos en su header según el catálogo de la página 03 (Contrato de Mensajería MQTT). |
 | `mqtt_mgr_subscribe(topic, qos)` | Guarda el tópico para re-suscribir en cada reconexión y, si hay conexión, se suscribe. |
 | `mqtt_mgr_set_on_message_callback(cb)` | Registra la función que recibe los mensajes entrantes. Su tipo es `mqtt_msg_callback_t`: `void (*)(const char *topic, int topic_len, const char *data, int data_len)`. |
 | `mqtt_mgr_is_connected()` | Devuelve el estado de conexión. |
@@ -269,7 +290,7 @@ Por debajo, todas usan:
 >
 > **`esp_mqtt_client_subscribe(client, topic, qos)`**: devuelve el `msg_id` de la suscripción o `-1` si falla.
 
-### 5.4. `sensor_service_start()`: despacho del dispositivo
+### 5.5. `sensor_service_start()`: despacho del dispositivo
 
 Definida en `sensor_service.c`. Compara `system_get_device_type()` con `"dht"`, `"pir"` y `"switch"` y llama al `*_device_start()` correspondiente. Si el tipo no existe devuelve `ESP_ERR_NOT_SUPPORTED`, y `app_main` aborta.
 
@@ -309,7 +330,7 @@ Los tres devices arman y leen JSON con **cJSON**, la librería incluida en ESP-I
 cJSON *root = cJSON_CreateObject();                 // {}
 cJSON_AddNumberToObject(root, "temperature", 23.5); // {"temperature":23.5}
 char *json_str = cJSON_PrintUnformatted(root);      // texto sin espacios (memoria dinámica)
-mqtt_mgr_publish(topic, json_str);
+mqtt_mgr_publish_with_flags(topic, json_str, qos, retain);
 cJSON_free(json_str);                               // libera el texto
 cJSON_Delete(root);                                 // libera el árbol completo
 ```
@@ -330,7 +351,8 @@ Liberar siempre ambas cosas (texto y árbol) es importante: estas funciones se e
 
 - **Patrón**: telemetría periódica, cada `CONFIG_SAMPLE_INTERVAL_MS` (10 s por defecto).
 - **Librería**: `esp-idf-lib/dht`, declarada en `idf_component.yml`.
-- **Payload**: `{"temperature":23.5,"humidity":46.0}` en el tópico `telemetry`.
+- **Payload**: `{"temperature":23.5,"humidity":46.0,"ts":1718000000000}` en el tópico `telemetry` (`ts` solo si la hora está sincronizada, ver 5.3).
+- **MQTT**: QoS 1 y **retain** (`CONFIG_DHT_TELEMETRY_QOS` / `CONFIG_DHT_TELEMETRY_RETAIN` en `dht_device.h`), para que un nuevo suscriptor reciba la última lectura sin esperar el próximo ciclo.
 
 **Configuración del pin.** Solo se llama a `gpio_set_pull_mode(CONFIG_DHT_PIN, GPIO_PULLUP_ONLY)`. El DHT usa un bus de **un solo cable** que debe reposar en nivel alto, por eso necesita pull-up. El resto (dirección del pin) lo maneja la librería en cada lectura: lo pone como salida *open-drain* para enviar el pulso de inicio y después como entrada para leer la respuesta. La pull-up interna del ESP32 es débil (unos 45 kΩ); con cables largos conviene una externa de 4,7 kΩ a 10 kΩ, que muchos módulos ya traen.
 
@@ -355,7 +377,8 @@ Liberar siempre ambas cosas (texto y árbol) es importante: estas funciones se e
 ### 6.4. Sensor de movimiento: PIR (`pir_device.c`)
 
 - **Patrón**: por eventos. Solo publica cuando cambia el estado, así no satura la red mientras no hay movimiento.
-- **Payload**: `{"motion":true}` al detectar y `{"motion":false}` al cesar, en el tópico `telemetry`. Las reglas de EMQX agregan el valor numérico antes de guardar en InfluxDB.
+- **Payload**: `{"motion":true,"ts":...}` al detectar y `{"motion":false,"ts":...}` al cesar, en el tópico `telemetry` (`ts` solo si la hora está sincronizada, ver 5.3). Las reglas de EMQX agregan el valor numérico antes de guardar en InfluxDB.
+- **MQTT**: QoS 1 y **sin retain** (`CONFIG_PIR_TELEMETRY_QOS` / `CONFIG_PIR_TELEMETRY_RETAIN` en `pir_device.h`), ver la justificación en la sección 6 de [[03. Contrato de Mensajería MQTT|03-Contrato-de-Mensajeria-MQTT]].
 
 **Configuración del pin** con `gpio_config(&io_conf)`, que configura todo el pin en una sola llamada a partir de una estructura `gpio_config_t`:
 
@@ -402,8 +425,9 @@ La ISR hace lo mínimo indispensable porque se ejecuta interrumpiendo cualquier 
 ### 6.5. Actuador: Switch (`switch_device.c`)
 
 - **Patrón**: receptivo a comandos. Escucha el tópico `command` y confirma el estado aplicado en `telemetry`.
-- **Comando**: `{"state":"on"}` o `{"state":"off"}`, en minúsculas. Cualquier otro valor o campo se rechaza.
-- **Feedback**: `{"state":"on"|"off"}` con QoS 1 y **retain**, para que cualquier cliente que se conecte después conozca el estado actual sin esperar un cambio.
+- **Comando**: `{"state":"on"}` o `{"state":"off"}`, en minúsculas. Cualquier otro valor de `state` se rechaza; los campos adicionales (como el `ts` que incluye el MCP) se ignoran.
+- **Feedback**: `{"state":"on"|"off","ts":...}` (`ts` solo si la hora está sincronizada, ver 5.3) con QoS 1 y **retain** (`CONFIG_SWITCH_TELEMETRY_QOS` / `CONFIG_SWITCH_TELEMETRY_RETAIN`), para que cualquier cliente que se conecte después conozca el estado actual sin esperar un cambio.
+- **Suscripción a comandos**: QoS 1 (`CONFIG_SWITCH_COMMAND_QOS`). Todas estas constantes están en `switch_device.h`.
 - **Idempotencia**: aplicar `on` dos veces deja el mismo estado y repite el mismo feedback, por lo que los duplicados de QoS 1 no causan problemas.
 
 A diferencia del DHT y el PIR, **no crea una tarea propia**: reacciona a mensajes MQTT.
@@ -498,7 +522,7 @@ en .../status, que EMQX lleva a InfluxDB
 ## 10. Resiliencia y Reconexión Automática
 
 1. **Reconexión WiFi**: `wifi_event_handler` llama a `esp_wifi_connect()` en cada `WIFI_EVENT_STA_DISCONNECTED`, de forma indefinida y sin reiniciar el chip.
-2. **Reconexión MQTT**: `esp-mqtt` reintenta automáticamente a intervalo fijo (`reconnect_timeout_ms`, 10 s por defecto). Mientras no hay conexión, los devices descartan las publicaciones (`mqtt_mgr_publish` devuelve `ESP_ERR_INVALID_STATE`).
+2. **Reconexión MQTT**: `esp-mqtt` reintenta automáticamente a intervalo fijo (`reconnect_timeout_ms`, 10 s por defecto). Mientras no hay conexión, los devices descartan las publicaciones (`mqtt_mgr_publish_with_flags` devuelve `ESP_ERR_INVALID_STATE`).
 3. **Re-suscripción en cada conexión**: la suscripción se repite dentro de `MQTT_EVENT_CONNECTED`. Como el broker EMQX es efímero, si se reinicia, todos los nodos restablecen sus canales de escucha sin intervención manual.
 4. **Presencia actualizada en cada conexión**: `{"online":true}` se republica en cada `MQTT_EVENT_CONNECTED`, reemplazando el LWT retenido.
 5. **Fallas en el arranque**: si algún paso de `app_main` falla (por ejemplo, el broker no responde en 10 s), `ESP_ERROR_CHECK` reinicia el chip y el arranque completo se repite.
