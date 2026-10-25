@@ -94,3 +94,5 @@ Una de las dificultades mas interesantes que aparecio durante el proceso:
 ![Los tres ESP armados en la protoboard: ESP32-C3 con PIR, ESP32 con switch y relé, y ESP32-C3 con DHT](images/protoboard-firmware-2026-10.png)
 
 A la izquierda podemos notar un esp32c3 super-mini, haciendo de nodo PIR, en medio un ESP32s, haciendo de switch conectado al relay. Y por ulitmo en la parte derecha de la imagen otro esp32c3 conectado al DHT11 para nodo sensor de temperatura y humedad.
+
+Respecto al nodo switch: se decidió dejarlo implementado en esta instancia porque, gracias a la estructura del firmware (principio de responsabilidad única y facilidad para sumar nuevos dispositivos), incorporarlo solo requirió crear su módulo en devices/, registrarlo en el CMakeLists.txt y agregar una línea en el despachador sensor_service.c, sin modificar el resto del firmware. Solo se requirio agregar una suscripcion en el manejador de mqtt (todos los demas dispositivos solo publican) y unos pocos cambios mas
