@@ -10,8 +10,8 @@ No pretende documentar cada función del código. Se explican las que son centra
 
 ## 1. Entorno de Desarrollo y Hardware de Referencia
 
-- **Framework**: ESP-IDF v5.2 (C sobre FreeRTOS). El build exige ESP-IDF 5.x: con otra versión falla en CMake y en compilación.
-- **Toolchain**: imagen Docker oficial `espressif/idf:v5.2.2`, usada por los scripts de `Firmwares/utils/`.
+- **Framework**: ESP-IDF v5.5 (C sobre FreeRTOS). El build exige ESP-IDF 5.x: con otra versión falla en CMake y en compilación.
+- **Toolchain**: imagen Docker oficial `espressif/idf:v5.5.6`, usada por los scripts de `Firmwares/utils/`.
 - **Cliente MQTT**: componente oficial `esp-mqtt` (`mqtt_client.h`), que viene incluido en ESP-IDF.
 - **Hardware principal**: ESP32-C3 SuperMini y ESP32. El mismo código fuente sirve para todos los tipos de dispositivo y todos los chips: el tipo (`dht`, `pir`, `switch`) y el chip (`TARGET`) se eligen en **tiempo de compilación**.
 
@@ -532,22 +532,22 @@ en .../status, que EMQX lleva a InfluxDB
 
 ## 11. Referencias
 
-Documentación oficial de ESP-IDF v5.2.2 (las páginas están para ESP32-C3; el selector de la web permite cambiar de chip):
+Documentación oficial de ESP-IDF v5.5.6 (las páginas están para ESP32-C3; el selector de la web permite cambiar de chip):
 
-- **Arranque de la aplicación** (bootloader, `app_main`): [Application Startup Flow](https://docs.espressif.com/projects/esp-idf/en/v5.2.2/esp32c3/api-guides/startup.html)
-- **Sistema de build** (CMake, componentes): [Build System](https://docs.espressif.com/projects/esp-idf/en/v5.2.2/esp32c3/api-guides/build-system.html)
+- **Arranque de la aplicación** (bootloader, `app_main`): [Application Startup Flow](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-guides/startup.html)
+- **Sistema de build** (CMake, componentes): [Build System](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-guides/build-system.html)
 - **Gestor de componentes** (`idf_component.yml`): [IDF Component Manager](https://docs.espressif.com/projects/idf-component-manager/en/latest/)
-- **FreeRTOS en ESP-IDF**: [Overview](https://docs.espressif.com/projects/esp-idf/en/v5.2.2/esp32c3/api-reference/system/freertos.html) · [API de tareas, event groups y notificaciones](https://docs.espressif.com/projects/esp-idf/en/v5.2.2/esp32c3/api-reference/system/freertos_idf.html)
+- **FreeRTOS en ESP-IDF**: [Overview](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/system/freertos.html) · [API de tareas, event groups y notificaciones](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/system/freertos_idf.html)
 - **FreeRTOS** (kernel original): [freertos.org](https://www.freertos.org/)
-- **Manejo de errores** (`esp_err_t`, `ESP_ERROR_CHECK`): [Error Handling](https://docs.espressif.com/projects/esp-idf/en/v5.2.2/esp32c3/api-guides/error-handling.html)
-- **Logging** (`ESP_LOGI`, `ESP_LOGW`, `ESP_LOGE`): [Logging Library](https://docs.espressif.com/projects/esp-idf/en/v5.2.2/esp32c3/api-reference/system/log.html)
-- **NVS**: [Non-Volatile Storage Library](https://docs.espressif.com/projects/esp-idf/en/v5.2.2/esp32c3/api-reference/storage/nvs_flash.html)
-- **MAC y utilidades del sistema** (`esp_read_mac`): [Miscellaneous System APIs](https://docs.espressif.com/projects/esp-idf/en/v5.2.2/esp32c3/api-reference/system/misc_system_api.html)
-- **Event loop** (`esp_event`): [Event Loop Library](https://docs.espressif.com/projects/esp-idf/en/v5.2.2/esp32c3/api-reference/system/esp_event.html)
-- **WiFi**: [Wi-Fi Driver (guía y eventos)](https://docs.espressif.com/projects/esp-idf/en/v5.2.2/esp32c3/api-guides/wifi.html) · [API `esp_wifi`](https://docs.espressif.com/projects/esp-idf/en/v5.2.2/esp32c3/api-reference/network/esp_wifi.html) · [`esp_netif`](https://docs.espressif.com/projects/esp-idf/en/v5.2.2/esp32c3/api-reference/network/esp_netif.html)
-- **MQTT** (`esp-mqtt`): [ESP-MQTT](https://docs.espressif.com/projects/esp-idf/en/v5.2.2/esp32c3/api-reference/protocols/mqtt.html)
-- **TLS** (bundle de certificados): [ESP x509 Certificate Bundle](https://docs.espressif.com/projects/esp-idf/en/v5.2.2/esp32c3/api-reference/protocols/esp_crt_bundle.html)
-- **GPIO** (configuración, interrupciones): [GPIO & RTC GPIO](https://docs.espressif.com/projects/esp-idf/en/v5.2.2/esp32c3/api-reference/peripherals/gpio.html)
+- **Manejo de errores** (`esp_err_t`, `ESP_ERROR_CHECK`): [Error Handling](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-guides/error-handling.html)
+- **Logging** (`ESP_LOGI`, `ESP_LOGW`, `ESP_LOGE`): [Logging Library](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/system/log.html)
+- **NVS**: [Non-Volatile Storage Library](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/storage/nvs_flash.html)
+- **MAC y utilidades del sistema** (`esp_read_mac`): [Miscellaneous System APIs](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/system/misc_system_api.html)
+- **Event loop** (`esp_event`): [Event Loop Library](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/system/esp_event.html)
+- **WiFi**: [Wi-Fi Driver (guía y eventos)](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-guides/wifi.html) · [API `esp_wifi`](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/network/esp_wifi.html) · [`esp_netif`](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/network/esp_netif.html)
+- **MQTT** (`esp-mqtt`): [ESP-MQTT](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/protocols/mqtt.html)
+- **TLS** (bundle de certificados): [ESP x509 Certificate Bundle](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/protocols/esp_crt_bundle.html)
+- **GPIO** (configuración, interrupciones): [GPIO & RTC GPIO](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/peripherals/gpio.html)
 
 Librerías externas:
 
