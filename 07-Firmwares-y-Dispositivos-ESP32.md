@@ -1,4 +1,4 @@
-# 06. Firmwares y Dispositivos ESP32
+# 07. Firmwares y Dispositivos ESP32
 
 Este describe el firmware `Firmwares/sensorHub`: de qué partes se compone, por qué está armado así y qué hace cada una, siguiendo el **orden en que se ejecuta** desde que el ESP32 se enciende hasta que queda publicando datos o escuchando comandos.
 
