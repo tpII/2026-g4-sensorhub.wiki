@@ -115,7 +115,7 @@ async def get_current_climate(device_id: DeviceIdParam, ctx: Context) -> str:
 ### 3.3. Clientes hacia los backends del stack
 
 - `InfluxDBClient` (paquete `influxdb-client`, en `influx_client.py`): ejecuta las consultas Flux contra el bucket de InfluxDB. Se crea una vez en el lifespan; las consultas reutilizadas por las tools (`query_latest_climate`, `query_field_aggregate`, `query_latest_telemetry`) reciben ese cliente como primer argumento.
-- `paho.mqtt.client` (paquete `paho-mqtt`, en `mqtt_client.py`): hoy se usa para leer mensajes retenidos con `fetch_mqtt_retained` (sección 4); más adelante servirá también para publicar comandos y esperar la confirmación de los actuadores en el camino de comando.
+- `paho.mqtt.client` (paquete `paho-mqtt`, en `mqtt_client.py`): hoy se usa para leer mensajes retenidos con `fetch_mqtt_retained` (sección 4); más adelante servirá también para publicar comandos y esperar la confirmación de los actuadores en el camino de comando. Todos los clientes se crean con `get_mqtt_client()`, que les carga el usuario y la contraseña del MCP (`username_pw_set`), porque el broker rechaza conexiones sin credenciales ([[04. Infraestructura y Pipeline|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.1).
 
 Ambas bibliotecas son síncronas; por eso las tools las ejecutan con `run_blocking` (sección 3.2).
 
@@ -126,6 +126,7 @@ Siguiendo el mismo esquema de parametrizado que los demás componentes del stack
 | Variable | Propósito |
 | :--- | :--- |
 | `MQTT_BROKER_HOST` / `MQTT_BROKER_PORT` | Dirección del broker EMQX |
+| `MQTT_USERNAME` / `MQTT_PASSWORD` | Usuario MQTT del MCP (por defecto `mcp`): los mismos `MQTT_MCP_USERNAME` / `MQTT_MCP_PASSWORD` de `Stack/.env`. La contraseña es obligatoria: el `docker-compose.yml` no levanta el contenedor sin ella |
 | `INFLUXDB_URL` / `TOKEN` / `ORG` / `BUCKET` | Credenciales y ubicación de la base de series temporales |
 | `MCP_HOST` / `MCP_PORT` / `MCP_HTTP_PATH` | Bind del servidor MCP y path del endpoint Streamable HTTP |
 | `MCP_STATELESS_HTTP` | Modo stateless para clientes de revisiones anteriores a 2026-07-28 (por defecto `false`; ver sección 3.1) |

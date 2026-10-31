@@ -21,11 +21,30 @@ Hemos adoptado una decisión de diseño deliberada respecto a la persistencia:
 
 Para mantener los repositorios de código libres de credenciales sensibles (meramente una buena practica, no obligatorio para los fines experimentales del proyecto) y a la vez permitir un aprovisionamiento 100% automatizado de EMQX al levantar el entorno, se implamentara un esquema de plantillas:
 
-> ⚠️ "Cero-secretos" se refiere al mecanismo (nada se hardcodea en las plantillas versionadas, todo llega por variable de entorno), no a que no haya valores por defecto visibles. `.env.example`, el `README.md` del Stack y el `docker-compose.yml` publican a propósito un token y credenciales de ejemplo para que el entorno de desarrollo levante sin pasos manuales; son valores de desarrollo, no secretos de producción.
+> ⚠️ "Cero-secretos" se refiere al mecanismo (nada se hardcodea en las plantillas versionadas, todo llega por variable de entorno), no a que no haya valores por defecto visibles. `.env.example`, el `README.md` del Stack y el `docker-compose.yml` publican a propósito un token y credenciales de ejemplo para que el entorno de desarrollo levante sin pasos manuales; son valores de desarrollo, no secretos de producción. La excepción son las contraseñas de los clientes MQTT (sección 2.1): esas no tienen valor por defecto.
 
-1. **Variables de Entorno (`.env`)**: Define variables como `INFLUXDB_INIT_ADMIN_TOKEN`, `INFLUXDB_INIT_ORG`, `INFLUXDB_INIT_BUCKET`, `EMQX_DEFAULT_USER_PASSWORD`, etc. Este archivo se excluye de Git (`.gitignore`).
-2. **Plantilla de Configuración (`emqx.conf.template`)**: Contiene la definición declarativa de EMQX 5, incluyendo el conector HTTP hacia InfluxDB.
-3. **Script de Bootstrap (`docker-entrypoint.sh`)**: Antes de iniciar el servicio de EMQX, sustituye las variables de entorno de la plantilla y deposita el archivo consolidado `emqx.conf` en la ruta de ejecución del broker.
+1. **Variables de Entorno (`.env`)**: Define variables como `INFLUXDB_ADMIN_TOKEN`, `INFLUXDB_ORG`, `INFLUXDB_BUCKET`, las credenciales del dashboard de EMQX (`EMQX_DASHBOARD__DEFAULT_USERNAME` / `PASSWORD`) y las de los clientes MQTT (`MQTT_ESP_*` y `MQTT_MCP_*`). Este archivo se excluye de Git (`.gitignore`).
+2. **Plantilla de Configuración (`emqx.conf.template`)**: Contiene la definición declarativa de EMQX 5, incluyendo el conector HTTP hacia InfluxDB y la autenticación de clientes.
+3. **Script de Bootstrap (`docker-entrypoint.sh`)**: Antes de iniciar el servicio de EMQX, sustituye las variables de entorno de la plantilla y deposita el archivo consolidado `emqx.conf` en la ruta de ejecución del broker. También genera el archivo con los usuarios MQTT (sección 2.1).
+
+### 2.1. Autenticación de clientes MQTT
+
+EMQX exige usuario y contraseña a todo cliente, en todos sus listeners (TCP, TLS y WebSockets). Un cliente sin credenciales, con un usuario que no existe o con una contraseña incorrecta es rechazado en el `CONNECT` (códigos de retorno 4 y 5 de MQTT 3.1.1).
+
+Hay dos usuarios fijos, uno por rol:
+
+| Usuario | Variables en `Stack/.env` | Lo usan |
+| :--- | :--- | :--- |
+| `esp` | `MQTT_ESP_USERNAME` / `MQTT_ESP_PASSWORD` | Todos los ESP32 (ver [[07. Firmwares y Dispositivos ESP32\|07-Firmwares-y-Dispositivos-ESP32]], sección 5.4) y los simuladores de dispositivos |
+| `mcp` | `MQTT_MCP_USERNAME` / `MQTT_MCP_PASSWORD` | El servidor MCP (ver [[05. Servidor MCP y LLM\|05-Servidor-MCP-y-LLM]], sección 3.4) y el simulador que manda comandos al switch |
+
+**Cómo se cargan.** EMQX usa su autenticador por contraseña con la base interna (`built_in_database`), declarado en `emqx.conf.template`. Esa base admite un archivo de arranque (`bootstrap_file`) con los usuarios a importar. El entrypoint lo genera en cada arranque a partir de las cuatro variables, en formato CSV y con las contraseñas en texto plano (`bootstrap_type = plain`); EMQX las guarda hasheadas (SHA-256 con sal). El archivo queda con permisos `600` dentro del contenedor.
+
+**Validaciones.** Si falta alguna de las cuatro variables, el entrypoint aborta y el broker no arranca; además, el `docker-compose.yml` no define valores por defecto para las contraseñas, así que `docker compose up` falla antes si no están en `.env`. Las contraseñas no pueden tener comas, comillas ni saltos de línea (romperían el CSV) y los dos usuarios tienen que ser distintos.
+
+**Cambio de contraseña.** Como el broker es efímero (sección 1), la base de usuarios no persiste: cada vez que el contenedor se recrea vuelve a cargarse desde `.env`. Para cambiar una contraseña alcanza con editarla en `Stack/.env`, ejecutar `docker compose up -d` (Compose recrea el contenedor al cambiar una variable) y actualizarla en los clientes.
+
+**Limitación actual: sin permisos por tópico.** La autorización sigue abierta (`no_match = allow`), así que los dos usuarios pueden publicar y suscribirse a cualquier tópico. Con la contraseña de los ESP también se pueden mandar comandos a los switches. El paso siguiente es una ACL por usuario: que `esp` solo publique en `telemetry` y `status` y se suscriba a `command`, y que solo `mcp` publique en `command`.
 
 ---
 

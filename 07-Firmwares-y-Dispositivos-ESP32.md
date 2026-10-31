@@ -51,11 +51,13 @@ El código sigue el principio de responsabilidad única: `main.c` solo orquesta,
 ```text
 Firmwares/sensorHub/
 ├── CMakeLists.txt             # Proyecto ESP-IDF; propaga DEVICE_TYPE al build
-├── sdkconfig.defaults         # Opciones de Kconfig del proyecto (sdkconfig y dependencies.lock se generan en el build)
+├── sdkconfig.defaults         # Opciones de Kconfig del proyecto: particiones y bundle de CAs (ver 4.3)
 └── main/
     ├── CMakeLists.txt         # Fuentes, dependencias y chequeo de versión de ESP-IDF
     ├── idf_component.yml      # Dependencias externas (esp-idf-lib/dht)
-    ├── app_config.h           # Configuración global: WiFi, broker, protocolo, tópicos
+    ├── app_config.h           # Configuración global: broker, protocolo, tópicos, usuario MQTT
+    ├── secrets.h.example      # Plantilla de credenciales (WiFi y contraseña MQTT)
+    ├── secrets.h              # Credenciales reales: ignorado por Git, se crea desde el .example
     ├── main.c                 # Punto de entrada: app_main()
     ├── system_mgr.h / .c      # NVS, servicio de ISR de GPIO, identidad y tópicos
     ├── wifi_mgr.h / .c        # Conexión WiFi en modo estación con reconexión automática
@@ -76,7 +78,8 @@ Firmwares/sensorHub/
 | `CMakeLists.txt` (raíz) | Declara el proyecto ESP-IDF. | `project(sensorHub)`; copia `-DDEVICE_TYPE` a una variable de entorno para que llegue al componente `main`. |
 | `main/CMakeLists.txt` | Registra el componente `main`. | `idf_component_register(SRCS ... REQUIRES ...)`; aborta si ESP-IDF no es 5.x; define `CONFIG_DEVICE_TYPE` a partir de `DEVICE_TYPE`. |
 | `main/idf_component.yml` | Dependencias que descarga el *IDF Component Manager*. | `esp-idf-lib/dht` (queda en `managed_components/`). |
-| `app_config.h` | Parámetros globales, independientes del sensor. | `CONFIG_WIFI_SSID/PASS`, `CONFIG_WIFI_MAX_TX_POWER`, `CONFIG_SELECTED_PROTOCOL`, `CONFIG_BROKER_URI` (se arma con el protocolo y el host), `CONFIG_MQTT_TOPIC_PREFIX`, `CONFIG_DEVICE_TYPE`, `CONFIG_NTP_SERVER`, `CONFIG_STATUS_LED_PIN/ACTIVE_LEVEL` (por chip). |
+| `app_config.h` | Parámetros globales, independientes del sensor. | Incluye `secrets.h`; `CONFIG_WIFI_MAX_TX_POWER`, `CONFIG_SELECTED_PROTOCOL`, `CONFIG_BROKER_URI` (se arma con el protocolo y el host), `CONFIG_MQTT_USERNAME`, `CONFIG_MQTT_TOPIC_PREFIX`, `CONFIG_NTP_SERVER`, `CONFIG_STATUS_LED_PIN/ACTIVE_LEVEL` (por chip). Verifica que el build haya definido `CONFIG_DEVICE_TYPE`. |
+| `secrets.h` | Credenciales, fuera del control de versiones. | `CONFIG_WIFI_SSID`, `CONFIG_WIFI_PASS`, `CONFIG_MQTT_PASSWORD`. Se crea copiando `secrets.h.example`; si falta, `app_config.h` corta la compilación con un `#error`. |
 | `main.c` | Orquestador del arranque. | `app_main()`. |
 | `system_mgr.c` | Inicialización base del sistema e identidad. | `system_init()`, `system_get_device_id()`, `system_get_telemetry_topic()`, `system_get_command_topic()`, `system_get_status_topic()`. |
 | `wifi_mgr.c` | Conexión WiFi STA. | `wifi_mgr_init()`, `wifi_mgr_wait_connected()`, `wifi_event_handler()` (privado). |
@@ -101,7 +104,7 @@ idf.py -DDEVICE_TYPE=pir build      # o DEVICE_TYPE=pir en el .env de Firmwares/
 
 1. El `CMakeLists.txt` raíz recibe `DEVICE_TYPE` y lo pasa como variable de entorno.
 2. `main/CMakeLists.txt` lo convierte en la macro de C `CONFIG_DEVICE_TYPE="pir"` con `target_compile_definitions`.
-3. Si no se define, `app_config.h` usa `"dht"` por defecto.
+3. No hay valor por defecto: si el build no define `DEVICE_TYPE`, `app_config.h` corta la compilación con un `#error`. Así no se puede flashear un tipo por descuido. Los servicios `flasher` y `build` de `Firmwares/utils` hacen el mismo chequeo antes de compilar.
 
 Los tres devices se compilan siempre; `CONFIG_DEVICE_TYPE` solo decide cuál se **arranca** (ver sección 5.5). Los pines dependen del chip (`TARGET`), que ESP-IDF expone como `CONFIG_IDF_TARGET_ESP32C3`, `CONFIG_IDF_TARGET_ESP32`, etc.
 
@@ -114,6 +117,25 @@ Los tres devices se compilan siempre; `CONFIG_DEVICE_TYPE` solo decide cuál se 
 3. El código de arranque de ESP-IDF inicializa memoria, relojes y periféricos básicos, y arranca el **scheduler de FreeRTOS**.
 4. ESP-IDF crea una tarea llamada `main` que ejecuta `app_main()`.
 5. Cuando `app_main()` retorna, esa tarea se elimina, pero el scheduler y el resto de las tareas siguen ejecutándose. Por eso `app_main` del proyecto no termina en un `while(1)`.
+
+### 4.3. Credenciales y opciones de compilación
+
+**Credenciales (`secrets.h`).** El SSID y la contraseña del WiFi y la contraseña MQTT viven en `main/secrets.h`, que Git ignora y que `app_config.h` incluye; en el repositorio solo se versiona `secrets.h.example`, con marcadores. Antes de compilar por primera vez:
+
+```bash
+cp main/secrets.h.example main/secrets.h   # y completar las tres credenciales
+```
+
+El usuario MQTT (`CONFIG_MQTT_USERNAME`, `"esp"`) no es secreto y queda en `app_config.h`. Usuario y contraseña son los mismos para todos los dispositivos (ver [[04. Infraestructura y Pipeline|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.1).
+
+**Opciones de Kconfig (`sdkconfig.defaults`).** El proyecto fija dos opciones que difieren del default de ESP-IDF, las dos a raíz de usar MQTTS, que suma TLS y el bundle de CAs al binario:
+
+| Opción | Para qué |
+| :--- | :--- |
+| `CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y` | Tabla de particiones con una sola aplicación de 1,5 MB en lugar de 1 MB: con el bundle completo el binario no entraba en 1 MB, y con el reducido ocupaba el 97 %, sin margen para crecer. Entra en el flash de 2 MB del ESP32-C3 SuperMini. |
+| `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y` | Bundle de CAs raíz reducido a las más comunes, en lugar del completo. Incluye ISRG Root X1, la raíz de Let's Encrypt contra la que se valida el certificado del broker. |
+
+ESP-IDF genera el `sdkconfig` a partir de `sdkconfig.defaults` **solo cuando no existe** (o al cambiar el target): `fullclean` no lo borra. Después de modificar `sdkconfig.defaults` hay que borrar `sdkconfig` para que se apliquen los cambios.
 
 ---
 
@@ -179,7 +201,7 @@ Definida en `wifi_mgr.c`. Configura el ESP32 como **estación** (STA, cliente de
 | `esp_wifi_init(&cfg)` | Inicializa el driver con `WIFI_INIT_CONFIG_DEFAULT()`, una macro con la configuración estándar de buffers y tareas. |
 | `esp_event_handler_instance_register(...)` ×2 | Registra `wifi_event_handler` para todos los eventos `WIFI_EVENT` y para `IP_EVENT_STA_GOT_IP`. |
 | `esp_wifi_set_mode(WIFI_MODE_STA)` | Modo estación. |
-| `esp_wifi_set_config(WIFI_IF_STA, &wifi_config)` | Carga SSID y contraseña desde `app_config.h`. |
+| `esp_wifi_set_config(WIFI_IF_STA, &wifi_config)` | Carga SSID y contraseña desde `secrets.h` (incluido por `app_config.h`). |
 | `esp_wifi_start()` | Arranca el driver. Genera el evento `WIFI_EVENT_STA_START`. |
 | `esp_wifi_set_max_tx_power(CONFIG_WIFI_MAX_TX_POWER)` | Solo si `CONFIG_WIFI_MAX_TX_POWER` no es `0`. Limita la potencia de transmisión (unidad: 0,25 dBm; `44` = 11 dBm). Algunas placas ESP32-C3 SuperMini clon, por su antena o su alimentación, no logran autenticar con la potencia máxima: el log muestra `Desconectado (reason=2)` (`WIFI_REASON_AUTH_EXPIRE`, el router no responde a la autenticación). Bajar la potencia suele resolverlo. |
 
@@ -254,13 +276,13 @@ Definida en `mqtt_mgr.c`. Recibe como `client_id` el `device_id`, así cada nodo
 
 | Campo | Valor | Significado |
 | :--- | :--- | :--- |
-| `broker.address.uri` | `CONFIG_BROKER_URI` | URI completa, por ejemplo `mqtt://192.168.0.190:1883`. El esquema (`mqtt`, `mqtts`, `ws`, `wss`) define el transporte. |
+| `broker.address.uri` | `CONFIG_BROKER_URI` | URI completa, por ejemplo `mqtts://<dominio-del-broker>:443` (configuración actual) o `mqtt://192.168.0.190:1883` (broker en la LAN, sin TLS). El esquema (`mqtt`, `mqtts`, `ws`, `wss`) define el transporte. Con `mqtts` el host tiene que ser el dominio y no una IP, porque el certificado del broker está emitido para ese nombre. |
 | `credentials.client_id` | `device_id` | Identificador del cliente MQTT. |
-| `credentials.username` / `credentials.authentication.password` | `CONFIG_MQTT_USERNAME/PASSWORD` | Solo se cargan si el usuario no está vacío. |
+| `credentials.username` / `credentials.authentication.password` | `CONFIG_MQTT_USERNAME/PASSWORD` | Usuario `esp` y su contraseña (de `secrets.h`). El código solo los carga si el usuario no está vacío, pero el broker exige credenciales, así que siempre tienen que estar. |
 | `session.last_will.topic` | tópico `status` | Tópico del **Last Will and Testament** (LWT). |
 | `session.last_will.msg` / `msg_len` | `{"online":false}` / `16` | Mensaje que el broker publicará en nombre del nodo si se desconecta sin avisar. |
 | `session.last_will.qos` / `retain` | `1` / `1` | Entrega garantizada y retenida: quien se suscriba después ve que el nodo está offline. |
-| `broker.verification.crt_bundle_attach` | `esp_crt_bundle_attach` | Solo con `MQTTS` o `WSS`: valida el certificado del broker contra el bundle de CAs raíz incluido en ESP-IDF. |
+| `broker.verification.crt_bundle_attach` | `esp_crt_bundle_attach` | Solo con `MQTTS` o `WSS`: valida el certificado del broker contra el bundle de CAs raíz incluido en ESP-IDF (el reducido, ver 4.3). |
 
 **b) Creación y arranque:**
 
@@ -282,7 +304,7 @@ Definida en `mqtt_mgr.c`. Recibe como `client_id` el `device_id`, así cada nodo
 - **`MQTT_EVENT_DATA`**: llegó un mensaje en un tópico suscrito. Se reenvía al callback registrado con `mqtt_mgr_set_on_message_callback()` (`s_msg_callback`).
 - **`MQTT_EVENT_ERROR`**: se registra en el log el tipo de error.
 
-**d) Espera de conexión.** De vuelta en `app_main`, `mqtt_mgr_wait_connected(pdMS_TO_TICKS(10000))` bloquea hasta que llegue `MQTT_EVENT_CONNECTED` o pasen 10 segundos. Si vence el plazo devuelve `ESP_ERR_TIMEOUT` y, por el `ESP_ERROR_CHECK`, el chip se **reinicia**.
+**d) Espera de conexión.** De vuelta en `app_main`, `mqtt_mgr_wait_connected(pdMS_TO_TICKS(10000))` bloquea hasta que llegue `MQTT_EVENT_CONNECTED` o pasen 10 segundos. Si vence el plazo devuelve `ESP_ERR_TIMEOUT` y, por el `ESP_ERROR_CHECK`, el chip se **reinicia**. Es lo que pasa si la contraseña MQTT no coincide con la del broker: el broker rechaza el `CONNECT`, `esp-mqtt` registra un `MQTT_EVENT_ERROR` y el nodo se reinicia cada 10 segundos.
 
 > **`xEventGroupWaitBits(xEventGroup, uxBitsToWaitFor, xClearOnExit, xWaitForAllBits, xTicksToWait)`**
 > - `xEventGroup`: el event group (`s_mqtt_event_group`).

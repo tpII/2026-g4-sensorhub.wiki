@@ -22,6 +22,12 @@ sensorhub/<device_type>/<device_id>/<canal>
 
 ---
 
+### Conexión al broker
+
+Todo cliente se autentica con usuario y contraseña al conectarse. Hay un usuario por rol: `esp`, compartido por todos los dispositivos, y `mcp`, para el servidor MCP. Un cliente sin credenciales es rechazado. El detalle está en [[04. Infraestructura y Pipeline|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.1.
+
+---
+
 ## 2. Reglas Globales para Payloads
 
 1. **JSON Estricto:** Todos los cuerpos de mensaje deben ser objetos JSON válidos.
