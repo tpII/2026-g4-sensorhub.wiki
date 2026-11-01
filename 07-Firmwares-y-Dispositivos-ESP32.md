@@ -1,17 +1,17 @@
 # 07. Firmwares y Dispositivos ESP32
 
-Este describe el firmware `Firmwares/sensorHub`: de qué partes se compone, por qué está armado así y qué hace cada una, siguiendo el **orden en que se ejecuta** desde que el ESP32 se enciende hasta que queda publicando datos o escuchando comandos.
+Este describe el firmware `Firmware/sensorHub`: de qué partes se compone, por qué está armado así y qué hace cada una, siguiendo el **orden en que se ejecuta** desde que el ESP32 se enciende hasta que queda publicando datos o escuchando comandos.
 
-No pretende documentar cada función del código. Se explican las que son centrales para entender el flujo, con sus parámetros; para el resto, la sección [Referencias](#11-referencias) enlaza la documentación oficial de cada librería.
+No pretende documentar cada función del código. Se explican las que son centrales para entender el flujo, con sus parámetros; para el resto, la sección [Referencias](#12-referencias) enlaza la documentación oficial de cada librería.
 
-> Para la lista completa de variables configurables (WiFi, broker, pines, intervalos) ver el `README.md` del firmware en `Firmwares/sensorHub/README.md`. Para compilar y flashear, ver `Firmwares/utils/README.md`.
+> Para la lista completa de variables configurables (WiFi, broker, pines, intervalos) ver el `README.md` del firmware en `Firmware/sensorHub/README.md`. Para compilar y flashear, ver `Firmware/utils/README.md`.
 
 ---
 
 ## 1. Entorno de Desarrollo y Hardware de Referencia
 
 - **Framework**: ESP-IDF v5.5 (C sobre FreeRTOS). El build exige ESP-IDF 5.x: con otra versión falla en CMake y en compilación.
-- **Toolchain**: imagen Docker oficial `espressif/idf:v5.5.6`, usada por los scripts de `Firmwares/utils/`.
+- **Toolchain**: imagen Docker oficial `espressif/idf:v5.5.6`, usada por los scripts de `Firmware/utils/`.
 - **Cliente MQTT**: componente oficial `esp-mqtt` (`mqtt_client.h`), que viene incluido en ESP-IDF.
 - **Hardware principal**: ESP32-C3 SuperMini y ESP32. El mismo código fuente sirve para todos los tipos de dispositivo y todos los chips: el tipo (`dht`, `pir`, `switch`) y el chip (`TARGET`) se eligen en **tiempo de compilación**.
 
@@ -32,12 +32,13 @@ Un firmware IoT tiene que hacer varias cosas "al mismo tiempo": mantener el WiFi
 
 | Concepto | Qué es | Dónde se usa |
 | :--- | :--- | :--- |
-| **Task** | Función con su propia pila que el scheduler ejecuta de forma concurrente. Normalmente contiene un bucle infinito. | `dht_task`, `pir_task` |
+| **Task** | Función con su propia pila que el scheduler ejecuta de forma concurrente. Normalmente contiene un bucle infinito. | `dht_task`, `pir_task`, `led_task`, `button_task` |
 | **Tick** | Unidad de tiempo del scheduler. `pdMS_TO_TICKS(ms)` convierte milisegundos a ticks. | Todos los `vTaskDelay` |
 | **`vTaskDelay(ticks)`** | Bloquea la tarea actual durante `ticks`, liberando la CPU. | Devices |
 | **Event Group** | Conjunto de bits (flags) que una tarea puede setear y otra esperar. Sirve para señalizar estados como "WiFi conectado". | `wifi_mgr.c`, `mqtt_mgr.c` |
-| **Task Notification** | Mecanismo liviano para que una ISR u otra tarea "despierte" a una tarea concreta. | `pir_device.c` |
-| **ISR** | *Interrupt Service Routine*: función que el hardware ejecuta ante un evento (por ejemplo, un flanco en un GPIO). Debe ser muy corta. | `pir_device.c` |
+| **Task Notification** | Mecanismo liviano para que una ISR u otra tarea "despierte" a una tarea concreta. | `pir_device.c`, `button_mgr.c`, `led_mgr.c` |
+| **ISR** | *Interrupt Service Routine*: función que el hardware ejecuta ante un evento (por ejemplo, un flanco en un GPIO). Debe ser muy corta. | `pir_device.c`, `button_mgr.c` |
+| **Sección crítica** (`taskENTER_CRITICAL` / `taskEXIT_CRITICAL`) | Bloque que ninguna otra tarea ni interrupción puede interrumpir; protege variables que leen y escriben varias tareas. | `led_mgr.c` (modo del LED) |
 | **`BaseType_t`, `pdPASS`, `pdTRUE`, `pdFALSE`** | Tipo entero nativo del puerto y macros de resultado de FreeRTOS (`pdPASS` = `pdTRUE` = 1). | Retornos de `xTaskCreate` |
 
 ---
@@ -49,20 +50,22 @@ El código sigue el principio de responsabilidad única: `main.c` solo orquesta,
 > **¿Qué significa `mgr`?** Es la abreviatura de **manager** (gestor). Un `*_mgr` es un módulo que es dueño de un subsistema (sistema, WiFi o MQTT), lo inicializa y expone una API mínima para que el resto del firmware lo use sin conocer sus detalles.
 
 ```text
-Firmwares/sensorHub/
+Firmware/sensorHub/
 ├── CMakeLists.txt             # Proyecto ESP-IDF; propaga DEVICE_TYPE al build
-├── sdkconfig.defaults         # Opciones de Kconfig del proyecto: particiones y bundle de CAs (ver 4.3)
+├── sdkconfig.defaults         # Opciones de Kconfig del proyecto: particiones, bundle de CAs y Bluetooth (ver 4.3)
 └── main/
     ├── CMakeLists.txt         # Fuentes, dependencias y chequeo de versión de ESP-IDF
     ├── idf_component.yml      # Dependencias externas (esp-idf-lib/dht)
-    ├── app_config.h           # Configuración global: broker, protocolo, tópicos, usuario MQTT
-    ├── secrets.h.example      # Plantilla de credenciales (WiFi y contraseña MQTT)
+    ├── app_config.h           # Configuración global: broker, protocolo, tópicos, usuario MQTT, provisioning, pines de LED y botón
+    ├── secrets.h.example      # Plantilla de credenciales (contraseña MQTT)
     ├── secrets.h              # Credenciales reales: ignorado por Git, se crea desde el .example
     ├── main.c                 # Punto de entrada: app_main()
     ├── system_mgr.h / .c      # NVS, servicio de ISR de GPIO, identidad y tópicos
     ├── wifi_mgr.h / .c        # Conexión WiFi en modo estación con reconexión automática
+    ├── prov_mgr.h / .c        # Provisioning WiFi por BLE (sin credenciales guardadas)
+    ├── button_mgr.h / .c      # Botón de reset: mantenerlo 5 s borra las credenciales WiFi
     ├── time_mgr.h / .c        # Sincronización horaria por SNTP (campo "ts" de los payloads)
-    ├── led_mgr.h / .c         # LED de estado: WiFi y actividad MQTT
+    ├── led_mgr.h / .c         # LED de estado: modos INICIANDO, ESPERANDO_ACCION, EXITO y NORMAL
     ├── mqtt_mgr.h / .c        # Cliente MQTT: conexión, LWT, publish, subscribe
     ├── sensor_service.h / .c  # Despachador: arranca el device según el tipo compilado
     └── devices/
@@ -78,13 +81,15 @@ Firmwares/sensorHub/
 | `CMakeLists.txt` (raíz) | Declara el proyecto ESP-IDF. | `project(sensorHub)`; copia `-DDEVICE_TYPE` a una variable de entorno para que llegue al componente `main`. |
 | `main/CMakeLists.txt` | Registra el componente `main`. | `idf_component_register(SRCS ... REQUIRES ...)`; aborta si ESP-IDF no es 5.x; define `CONFIG_DEVICE_TYPE` a partir de `DEVICE_TYPE`. |
 | `main/idf_component.yml` | Dependencias que descarga el *IDF Component Manager*. | `esp-idf-lib/dht` (queda en `managed_components/`). |
-| `app_config.h` | Parámetros globales, independientes del sensor. | Incluye `secrets.h`; `CONFIG_WIFI_MAX_TX_POWER`, `CONFIG_SELECTED_PROTOCOL`, `CONFIG_BROKER_URI` (se arma con el protocolo y el host), `CONFIG_MQTT_USERNAME`, `CONFIG_MQTT_TOPIC_PREFIX`, `CONFIG_NTP_SERVER`, `CONFIG_STATUS_LED_PIN/ACTIVE_LEVEL` (por chip). Verifica que el build haya definido `CONFIG_DEVICE_TYPE`. |
-| `secrets.h` | Credenciales, fuera del control de versiones. | `CONFIG_WIFI_SSID`, `CONFIG_WIFI_PASS`, `CONFIG_MQTT_PASSWORD`. Se crea copiando `secrets.h.example`; si falta, `app_config.h` corta la compilación con un `#error`. |
-| `main.c` | Orquestador del arranque. | `app_main()`. |
+| `app_config.h` | Parámetros globales, independientes del sensor. | Incluye `secrets.h`; `CONFIG_WIFI_MAX_TX_POWER`, `CONFIG_SELECTED_PROTOCOL`, `CONFIG_BROKER_URI` (se arma con el protocolo y el host), `CONFIG_MQTT_USERNAME`, `CONFIG_MQTT_TOPIC_PREFIX`, `CONFIG_NTP_SERVER`, `CONFIG_PROV_BLE_NAME_PREFIX` y `CONFIG_PROV_POP` (provisioning), `CONFIG_STATUS_LED_PIN/ACTIVE_LEVEL` y `CONFIG_RESET_BUTTON_PIN/ACTIVE_LEVEL/HOLD_MS` (por chip). Verifica que el build haya definido `CONFIG_DEVICE_TYPE`. |
+| `secrets.h` | Credenciales, fuera del control de versiones. | `CONFIG_MQTT_PASSWORD`. Se crea copiando `secrets.h.example`; si falta, `app_config.h` corta la compilación con un `#error`. Las credenciales WiFi no se compilan: se cargan por BLE (sección 11). |
+| `main.c` | Orquestador del arranque. | `app_main()`, `restart_on_failure()` (privada). |
 | `system_mgr.c` | Inicialización base del sistema e identidad. | `system_init()`, `system_get_device_id()`, `system_get_telemetry_topic()`, `system_get_command_topic()`, `system_get_status_topic()`. |
-| `wifi_mgr.c` | Conexión WiFi STA. | `wifi_mgr_init()`, `wifi_mgr_wait_connected()`, `wifi_event_handler()` (privado). |
+| `wifi_mgr.c` | Conexión WiFi STA. | `wifi_mgr_init()`, `wifi_mgr_connect()`, `wifi_mgr_wait_connected()`, `wifi_mgr_erase_credentials()`, `wifi_mgr_apply_tx_power()`, `wifi_event_handler()` (privado). |
+| `prov_mgr.c` | Provisioning WiFi por BLE. | `prov_mgr_run()`, `prov_event_handler()` (privado). |
+| `button_mgr.c` | Botón de reset de credenciales. | `button_mgr_init()`, `button_mgr_is_held()`, `button_isr()` y `button_task()` (privadas). |
 | `time_mgr.c` | Hora real por SNTP. | `time_mgr_init()`, `time_mgr_is_synced()`, `time_mgr_now_ms()`. |
-| `led_mgr.c` | LED de estado. | `led_mgr_init()`, `led_mgr_set_wifi_connected()`, `led_mgr_notify_activity()`, `led_task()` (privada). |
+| `led_mgr.h` / `led_mgr.c` | LED de estado. El `.h` define los modos (`led_mode_t`) y sus tiempos (`CONFIG_LED_*`). | `led_mgr_init()`, `led_mgr_set_mode()`, `led_mgr_set_override()`, `led_mgr_clear_override()`, `led_mgr_notify_activity()`, `led_task()` (privada). |
 | `mqtt_mgr.c` | Cliente MQTT y presencia (LWT). | `mqtt_mgr_init()`, `mqtt_mgr_wait_connected()`, `mqtt_mgr_publish_with_flags()`, `mqtt_mgr_subscribe()`, `mqtt_mgr_set_on_message_callback()`, `mqtt_event_handler()` (privado). |
 | `sensor_service.c` | Despacha al device correcto. | `sensor_service_start()`. |
 | `devices/*.h` | Configuración de hardware y MQTT de cada device. | Pines por `TARGET` (`CONFIG_DHT_PIN`, `CONFIG_PIR_PIN`, `CONFIG_SWITCH_PIN`), niveles activos, intervalo de muestreo, QoS y retain de sus canales (`CONFIG_<DEVICE>_TELEMETRY_QOS/RETAIN`, `CONFIG_SWITCH_COMMAND_QOS`). |
@@ -99,12 +104,12 @@ Firmwares/sensorHub/
 El tipo de dispositivo se fija al compilar:
 
 ```bash
-idf.py -DDEVICE_TYPE=pir build      # o DEVICE_TYPE=pir en el .env de Firmwares/utils
+idf.py -DDEVICE_TYPE=pir build      # o DEVICE_TYPE=pir en el .env de Firmware/utils
 ```
 
 1. El `CMakeLists.txt` raíz recibe `DEVICE_TYPE` y lo pasa como variable de entorno.
 2. `main/CMakeLists.txt` lo convierte en la macro de C `CONFIG_DEVICE_TYPE="pir"` con `target_compile_definitions`.
-3. No hay valor por defecto: si el build no define `DEVICE_TYPE`, `app_config.h` corta la compilación con un `#error`. Así no se puede flashear un tipo por descuido. Los servicios `flasher` y `build` de `Firmwares/utils` hacen el mismo chequeo antes de compilar.
+3. No hay valor por defecto: si el build no define `DEVICE_TYPE`, `app_config.h` corta la compilación con un `#error`. Así no se puede flashear un tipo por descuido. Los servicios `flasher` y `build` de `Firmware/utils` hacen el mismo chequeo antes de compilar.
 
 Los tres devices se compilan siempre; `CONFIG_DEVICE_TYPE` solo decide cuál se **arranca** (ver sección 5.5). Los pines dependen del chip (`TARGET`), que ESP-IDF expone como `CONFIG_IDF_TARGET_ESP32C3`, `CONFIG_IDF_TARGET_ESP32`, etc.
 
@@ -120,36 +125,53 @@ Los tres devices se compilan siempre; `CONFIG_DEVICE_TYPE` solo decide cuál se 
 
 ### 4.3. Credenciales y opciones de compilación
 
-**Credenciales (`secrets.h`).** El SSID y la contraseña del WiFi y la contraseña MQTT viven en `main/secrets.h`, que Git ignora y que `app_config.h` incluye; en el repositorio solo se versiona `secrets.h.example`, con marcadores. Antes de compilar por primera vez:
+**Credenciales (`secrets.h`).** La contraseña MQTT vive en `main/secrets.h`, que Git ignora y que `app_config.h` incluye; en el repositorio solo se versiona `secrets.h.example`, con marcadores. Antes de compilar por primera vez:
 
 ```bash
-cp main/secrets.h.example main/secrets.h   # y completar las tres credenciales
+cp main/secrets.h.example main/secrets.h   # y completar la contraseña MQTT
 ```
+
+El SSID y la contraseña del WiFi ya no se compilan: se cargan en cada equipo por Bluetooth con el provisioning (sección 11) y los guarda el driver WiFi en NVS. Así un mismo binario sirve para cualquier red.
 
 El usuario MQTT (`CONFIG_MQTT_USERNAME`, `"esp"`) no es secreto y queda en `app_config.h`. Usuario y contraseña son los mismos para todos los dispositivos (ver [[04. Infraestructura y Pipeline|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.1).
 
-**Opciones de Kconfig (`sdkconfig.defaults`).** El proyecto fija dos opciones que difieren del default de ESP-IDF, las dos a raíz de usar MQTTS, que suma TLS y el bundle de CAs al binario:
+**Opciones de Kconfig (`sdkconfig.defaults`).** El proyecto fija solo las opciones que difieren del default de ESP-IDF. Las dos primeras surgen de usar MQTTS, que suma TLS y el bundle de CAs al binario; el resto, del provisioning por BLE (sección 11). La columna *Referencia* indica de dónde sale cada valor: la documentación de ESP-IDF, el ejemplo oficial de provisioning o, cuando no hay una recomendación oficial, una decisión del proyecto. La descripción de cada opción está en la [referencia de Kconfig](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/kconfig-reference.html).
 
-| Opción | Para qué |
-| :--- | :--- |
-| `CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y` | Tabla de particiones con una sola aplicación de 1,5 MB en lugar de 1 MB: con el bundle completo el binario no entraba en 1 MB, y con el reducido ocupaba el 97 %, sin margen para crecer. Entra en el flash de 2 MB del ESP32-C3 SuperMini. |
-| `CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y` | Bundle de CAs raíz reducido a las más comunes, en lugar del completo. Incluye ISRG Root X1, la raíz de Let's Encrypt contra la que se valida el certificado del broker. |
+| Opción | Qué hace | Por qué en este proyecto | Referencia |
+| :--- | :--- | :--- | :--- |
+| [`CONFIG_PARTITION_TABLE_SINGLE_APP_LARGE=y`](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/kconfig-reference.html#config-partition-table-type) | Usa la tabla de particiones predefinida *Single factory app (large), no OTA*: una sola aplicación, con una partición más grande que la de la tabla por defecto. | Con TLS y el bundle de CAs el binario no entraba en la partición por defecto, o lo hacía sin margen para crecer. Como indica la documentación, esta tabla **no admite actualizaciones OTA**; el proyecto no las usa. | [Partition Tables](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-guides/partition-tables.html) |
+| [`CONFIG_MBEDTLS_CERTIFICATE_BUNDLE_DEFAULT_CMN=y`](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/kconfig-reference.html#config-mbedtls-default-certificate-bundle) | Incluye en el binario solo las CAs raíz más usadas, en lugar del bundle completo de Mozilla. | Ocupa bastante menos y sigue incluyendo ISRG Root X1, la raíz de Let's Encrypt contra la que se valida el certificado del broker. | [ESP x509 Certificate Bundle](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/protocols/esp_crt_bundle.html) |
+| [`CONFIG_BT_ENABLED=y`](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/kconfig-reference.html#config-bt-enabled) | Habilita Bluetooth. | El provisioning usa BLE como transporte. | [ejemplo `wifi_prov_mgr`](https://github.com/espressif/esp-idf/tree/v5.5.6/examples/provisioning/wifi_prov_mgr) |
+| [`CONFIG_BT_NIMBLE_ENABLED=y`](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/kconfig-reference.html#config-bt-host) | Elige **NimBLE** como *host* de Bluetooth (la otra opción es Bluedroid). | NimBLE solo soporta BLE, que es lo único que se usa, y requiere menos heap y flash que Bluedroid. | [ejemplo `wifi_prov_mgr`](https://github.com/espressif/esp-idf/tree/v5.5.6/examples/provisioning/wifi_prov_mgr) · [Bluetooth LE Overview, sección *Hosts*](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-guides/ble/overview.html) |
+| [`CONFIG_BTDM_CTRL_MODE_BLE_ONLY=y`](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32/api-reference/kconfig-reference.html#config-btdm-ctrl-mode) | Solo existe en el ESP32 clásico, cuyo controlador soporta Bluetooth clásico y BLE: lo deja solo en modo BLE. En los demás chips se ignora. | No se usa Bluetooth clásico. | [ejemplo `wifi_prov_mgr`](https://github.com/espressif/esp-idf/tree/v5.5.6/examples/provisioning/wifi_prov_mgr) |
+| [`CONFIG_BT_NIMBLE_MAX_CONNECTIONS=1`](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/kconfig-reference.html#config-bt-nimble-max-connections) | Cantidad máxima de conexiones BLE simultáneas del host. | La única conexión es la de la app durante el provisioning. | [Minimizing Binary Size, sección *Bluetooth NimBLE*](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-guides/performance/size.html) |
+| [`CONFIG_BTDM_CTRL_BLE_MAX_CONN=1`](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32/api-reference/kconfig-reference.html#config-btdm-ctrl-ble-max-conn) | Lo mismo, en el controlador del ESP32 clásico. En los demás chips se ignora. | La ayuda de `CONFIG_BT_NIMBLE_MAX_CONNECTIONS` indica que en el ESP32 se configuren juntas. | [Minimizing Binary Size, sección *Bluetooth NimBLE*](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-guides/performance/size.html) |
+| [`CONFIG_BT_NIMBLE_ROLE_CENTRAL=n`](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/kconfig-reference.html#config-bt-nimble-role-central) | Quita el rol *central* (iniciar conexiones hacia otros dispositivos). | El ESP nunca se conecta a otro dispositivo: es la app la que se conecta a él. | [Minimizing Binary Size, sección *Bluetooth NimBLE*](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-guides/performance/size.html) |
+| [`CONFIG_BT_NIMBLE_ROLE_OBSERVER=n`](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/kconfig-reference.html#config-bt-nimble-role-observer) | Quita el rol *observer* (escanear anuncios de otros dispositivos). | El ESP solo anuncia; no escanea dispositivos BLE. | [Minimizing Binary Size, sección *Bluetooth NimBLE*](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-guides/performance/size.html) |
+| [`CONFIG_BT_NIMBLE_LOG_LEVEL_WARNING=y`](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/kconfig-reference.html#config-bt-nimble-log-level) | Baja los logs de NimBLE a advertencias y errores. | Menos texto en el binario y en el monitor serie. | [Minimizing Binary Size, sección *Bluetooth NimBLE*](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-guides/performance/size.html) |
+| [`CONFIG_BT_NIMBLE_SECURITY_ENABLE=n`](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/kconfig-reference.html#config-bt-nimble-security-enable) | Quita el *Security Manager* de NimBLE (pairing y bonding BLE). | Decisión del proyecto. La sesión ya la cifra la capa de provisioning (Security 1 con la PoP); `protocomm` solo pediría pairing con `CONFIG_WIFI_PROV_BLE_FORCE_ENCRYPTION`, que está desactivado por defecto. Si la app no lograra conectarse, es la primera opción a revertir. | Propia · [README del ejemplo `wifi_prov_mgr`](https://github.com/espressif/esp-idf/blob/v5.5.6/examples/provisioning/wifi_prov_mgr/README.md) (sobre `FORCE_ENCRYPTION`) |
+| [`CONFIG_BT_NIMBLE_50_FEATURE_SUPPORT=n`](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/kconfig-reference.html#config-bt-nimble-50-feature-support) | Quita las funciones de BLE 5 (PHY de 2M y *coded*, advertising extendido). | Decisión del proyecto: el provisioning funciona con BLE 4.2 (advertising legacy), lo que además mantiene la compatibilidad con celulares más viejos. | Propia |
 
-ESP-IDF genera el `sdkconfig` a partir de `sdkconfig.defaults` **solo cuando no existe** (o al cambiar el target): `fullclean` no lo borra. Después de modificar `sdkconfig.defaults` hay que borrar `sdkconfig` para que se apliquen los cambios.
+ESP-IDF genera el `sdkconfig` a partir de `sdkconfig.defaults` **solo cuando no existe** (o al cambiar el target): `fullclean` no lo borra. Después de modificar `sdkconfig.defaults` hay que borrar `sdkconfig` para que se apliquen los cambios. Por ejemplo, un `sdkconfig` generado antes del provisioning no tiene Bluetooth: `prov_mgr.c` lo detecta y corta la compilación con un `#error` que lo explica, en lugar de fallar en el linker.
 
 ---
 
 ## 5. Recorrido en Orden de Ejecución
 
-`app_main()` en `main.c` ejecuta cinco pasos en secuencia. Todos salvo la sincronización horaria (paso 3, que no es fatal) usan `ESP_ERROR_CHECK(...)`:
+`app_main()` en `main.c` ejecuta cinco pasos en secuencia. Las inicializaciones usan `ESP_ERROR_CHECK(...)`; las esperas de conexión de WiFi y MQTT, `restart_on_failure()`; la sincronización horaria (paso 3) no es fatal:
 
 > **`ESP_ERROR_CHECK(x)`**: macro de ESP-IDF que evalúa `x` (un `esp_err_t`) y, si no es `ESP_OK`, imprime el error, el archivo y la línea, y **aborta**. Abortar provoca un reinicio del chip. En este firmware eso significa que cualquier falla en el arranque se "reintenta" reiniciando el dispositivo.
+>
+> **`restart_on_failure(reason)`**: función privada de `main.c` que registra el motivo y reinicia con `esp_restart()`. A diferencia de `ESP_ERROR_CHECK`, antes de reiniciar espera mientras el botón de reset esté presionado (`button_mgr_is_held()`), para que un timeout no corte el borrado de credenciales (ver 11.4).
 
 ```text
 app_main()
  ├─ 1. system_init()             NVS, servicio ISR, device_id, tópicos
- │     led_mgr_init()            LED de estado: parpadea cada 1 s hasta que haya WiFi
- ├─ 2. wifi_mgr_init()           arranca el WiFi (asíncrono)
+ │     led_mgr_init()            LED de estado (modo INICIANDO)
+ │     button_mgr_init()         botón de reset de credenciales (por interrupción)
+ ├─ 2. wifi_mgr_init()           pila de red y driver WiFi, sin arrancarlo
+ │     prov_mgr_run()            sin credenciales: provisioning BLE y reinicio (no retorna)
+ │     wifi_mgr_connect()        arranca el WiFi en modo STA (asíncrono)
  │     wifi_mgr_wait_connected(60 s)
  ├─ 3. time_mgr_init(15 s)       arranca SNTP y espera la primera sincronización (no fatal)
  ├─ 4. mqtt_mgr_init(device_id)  configura y arranca el cliente MQTT (asíncrono)
@@ -186,24 +208,33 @@ sensorhub/pir/983dae529858/status
 
 El resto del firmware obtiene estos valores con los getters `system_get_*()`, sin volver a construirlos.
 
-### 5.2. `wifi_mgr_init()`: conexión WiFi
+### 5.2. WiFi: `wifi_mgr_init()`, provisioning y `wifi_mgr_connect()`
 
-Definida en `wifi_mgr.c`. Configura el ESP32 como **estación** (STA, cliente de un router) y arranca la conexión. Retorna enseguida: la conexión real ocurre de forma **asíncrona**, guiada por eventos.
+Definidas en `wifi_mgr.c`. Configuran el ESP32 como **estación** (STA, cliente de un router). La inicialización y la conexión están separadas porque en el medio puede correr el provisioning:
 
-**Inicialización (en orden):**
+1. **`wifi_mgr_init()`** prepara la pila de red y el driver WiFi, sin arrancarlo.
+2. **`prov_mgr_run()`** (`prov_mgr.c`) se fija si hay credenciales guardadas. Si no las hay, corre el provisioning por BLE y al terminar reinicia el chip, así que no retorna. Si las hay, libera la memoria del stack Bluetooth (no se usa en ejecución normal) y retorna. El detalle está en la sección 11.
+3. **`wifi_mgr_connect()`** arranca el WiFi y la conexión. Retorna enseguida: la conexión real ocurre de forma **asíncrona**, guiada por eventos.
+
+**`wifi_mgr_init()`:**
 
 | Llamada | Para qué |
 | :--- | :--- |
 | `xEventGroupCreate()` | Crea `wifi_event_group`, donde el bit `WIFI_CONNECTED_BIT` indica "conectado y con IP". |
 | `esp_netif_init()` | Inicializa la capa de red (pila TCP/IP lwIP). |
-| `esp_event_loop_create_default()` | Crea el **event loop por defecto** del sistema, por donde WiFi e IP publican sus eventos. |
+| `esp_event_loop_create_default()` | Crea el **event loop por defecto** del sistema, por donde WiFi, IP y el provisioning publican sus eventos. |
 | `esp_netif_create_default_wifi_sta()` | Crea la interfaz de red de la estación WiFi (cliente DHCP incluido). |
-| `esp_wifi_init(&cfg)` | Inicializa el driver con `WIFI_INIT_CONFIG_DEFAULT()`, una macro con la configuración estándar de buffers y tareas. |
-| `esp_event_handler_instance_register(...)` ×2 | Registra `wifi_event_handler` para todos los eventos `WIFI_EVENT` y para `IP_EVENT_STA_GOT_IP`. |
-| `esp_wifi_set_mode(WIFI_MODE_STA)` | Modo estación. |
-| `esp_wifi_set_config(WIFI_IF_STA, &wifi_config)` | Carga SSID y contraseña desde `secrets.h` (incluido por `app_config.h`). |
+| `esp_wifi_init(&cfg)` | Inicializa el driver con `WIFI_INIT_CONFIG_DEFAULT()`, una macro con la configuración estándar de buffers y tareas. El driver carga de NVS la configuración guardada, incluidos el SSID y la contraseña que dejó el provisioning. |
+
+**`wifi_mgr_connect()`:**
+
+| Llamada | Para qué |
+| :--- | :--- |
+| `esp_event_handler_instance_register(...)` ×2 | Registra `wifi_event_handler` para todos los eventos `WIFI_EVENT` y para `IP_EVENT_STA_GOT_IP`. Se registra recién acá, y no en `wifi_mgr_init()`, para que no reaccione a los eventos del WiFi durante el provisioning. |
+| `led_mgr_set_mode(LED_MODE_INICIANDO)` | LED en parpadeo lento mientras conecta. |
+| `esp_wifi_set_mode(WIFI_MODE_STA)` | Modo estación. No hace falta `esp_wifi_set_config()`: el SSID y la contraseña ya están cargados desde NVS. |
 | `esp_wifi_start()` | Arranca el driver. Genera el evento `WIFI_EVENT_STA_START`. |
-| `esp_wifi_set_max_tx_power(CONFIG_WIFI_MAX_TX_POWER)` | Solo si `CONFIG_WIFI_MAX_TX_POWER` no es `0`. Limita la potencia de transmisión (unidad: 0,25 dBm; `44` = 11 dBm). Algunas placas ESP32-C3 SuperMini clon, por su antena o su alimentación, no logran autenticar con la potencia máxima: el log muestra `Desconectado (reason=2)` (`WIFI_REASON_AUTH_EXPIRE`, el router no responde a la autenticación). Bajar la potencia suele resolverlo. |
+| `wifi_mgr_apply_tx_power()` → `esp_wifi_set_max_tx_power(CONFIG_WIFI_MAX_TX_POWER)` | Solo si `CONFIG_WIFI_MAX_TX_POWER` no es `0`. Limita la potencia de transmisión (unidad: 0,25 dBm; `44` = 11 dBm). Algunas placas ESP32-C3 SuperMini clon, por su antena o su alimentación, no logran autenticar con la potencia máxima: el log muestra `Desconectado (reason=2)` (`WIFI_REASON_AUTH_EXPIRE`, el router no responde a la autenticación). Bajar la potencia suele resolverlo. |
 
 > **`esp_event_handler_instance_register(event_base, event_id, event_handler, event_handler_arg, instance)`**
 > - `event_base`: familia del evento (`WIFI_EVENT`, `IP_EVENT`).
@@ -224,6 +255,7 @@ WIFI_EVENT_STA_START ──────────► esp_wifi_connect()
              ▼                                                 ▼
 IP_EVENT_STA_GOT_IP                              WIFI_EVENT_STA_DISCONNECTED
   set WIFI_CONNECTED_BIT                           clear WIFI_CONNECTED_BIT
+  LED → EXITO                                      LED → INICIANDO
   "Conectado a WiFi y con IP"                      log del reason
                                                    esp_wifi_connect()  (reintenta)
 ```
@@ -235,19 +267,9 @@ Hay dos detalles importantes:
 
 **`wifi_mgr_wait_connected(timeout_ticks)`** bloquea con `xEventGroupWaitBits()` hasta que se active `WIFI_CONNECTED_BIT` o venza el plazo; devuelve `ESP_OK` o `ESP_ERR_TIMEOUT`. Mismo patrón que `mqtt_mgr_wait_connected()`.
 
-**De vuelta en `app_main`**, `wifi_mgr_wait_connected(pdMS_TO_TICKS(60000))` espera la IP. No hay sondeo: la tarea `main` queda bloqueada sin consumir CPU, lo que deja a las tareas de WiFi completar la conexión, y se despierta en cuanto llega `IP_EVENT_STA_GOT_IP`. Si pasa 1 minuto sin IP, devuelve `ESP_ERR_TIMEOUT` y el `ESP_ERROR_CHECK` **reinicia** el chip: si el router estaba apagado, el nodo simplemente vuelve a intentar desde cero; si el driver o la placa quedaron en un estado inconsistente, el reinicio lo recupera. Este timeout aplica solo al arranque: una vez conectado, las caídas de WiFi las maneja el handler reintentando sin reiniciar.
+**De vuelta en `app_main`**, `wifi_mgr_wait_connected(pdMS_TO_TICKS(60000))` espera la IP. No hay sondeo: la tarea `main` queda bloqueada sin consumir CPU, lo que deja a las tareas de WiFi completar la conexión, y se despierta en cuanto llega `IP_EVENT_STA_GOT_IP`. Si pasa 1 minuto sin IP, devuelve `ESP_ERR_TIMEOUT` y `restart_on_failure()` **reinicia** el chip: si el router estaba apagado, el nodo simplemente vuelve a intentar desde cero; si el driver o la placa quedaron en un estado inconsistente, el reinicio lo recupera. Este timeout aplica solo al arranque: una vez conectado, las caídas de WiFi las maneja el handler reintentando sin reiniciar.
 
-**LED de estado (`led_mgr`).** Sirve para conocer el estado de la placa sin el monitor serie. Se inicia justo después de `system_init()`, y `wifi_mgr` y `mqtt_mgr` le avisan los eventos:
-
-| Estado | Patrón | Quién lo avisa |
-| :--- | :--- | :--- |
-| Sin WiFi (arrancando o tras una caída) | Parpadeo de 1 vez por segundo (500 ms encendido / 500 ms apagado) | `WIFI_EVENT_STA_DISCONNECTED` → `led_mgr_set_wifi_connected(false)` |
-| Se conecta al WiFi (obtiene IP) | 3 parpadeos en ~1 s (150 ms encendido / 183 ms apagado) y queda apagado | `IP_EVENT_STA_GOT_IP` → `led_mgr_set_wifi_connected(true)` |
-| Mensaje MQTT enviado o recibido | Destello corto de 50 ms | `mqtt_mgr_publish_with_flags()`, el `{"online":true}` y `MQTT_EVENT_DATA` → `led_mgr_notify_activity()` |
-
-El pin y el nivel activo se definen por chip en `app_config.h` (`CONFIG_STATUS_LED_PIN`, `CONFIG_STATUS_LED_ACTIVE_LEVEL`). Los parpadeos los hace una tarea propia (`led_task`) que espera **notificaciones de tarea** (`xTaskNotify` / `xTaskNotifyWait`): así, quien avisa nunca se bloquea esperando al LED; en particular, el handler de eventos del WiFi y la tarea de MQTT. Sin WiFi, la espera tiene un timeout de 500 ms que marca el ritmo del parpadeo; con WiFi, la tarea duerme hasta el próximo evento.
-
-El LED queda **deshabilitado** en dos casos: si el chip no tiene un LED simple definido (`GPIO_NUM_NC`; las placas S2/S3/C6/H2 traen un LED RGB direccionable) o si el nodo es un `switch` cuyo actuador usa el mismo pin (en el C3 SuperMini y el DevKit ESP32, el LED integrado es justamente el pin del switch por defecto). En ese caso el LED muestra el estado del switch y no el de la conexión.
+**LED de estado y botón de reset.** El LED muestra en qué etapa está la conexión sin necesidad del monitor serie: parpadeo lento mientras conecta (`INICIANDO`), tres pulsos rápidos al obtener IP (`EXITO`) y después apagado con un destello por cada mensaje MQTT (`NORMAL`). El botón BOOT, mantenido 5 s, borra las credenciales y vuelve al provisioning. Los dos se describen en la sección 11.
 
 ### 5.3. `time_mgr_init()`: sincronización horaria (SNTP)
 
@@ -304,7 +326,7 @@ Definida en `mqtt_mgr.c`. Recibe como `client_id` el `device_id`, así cada nodo
 - **`MQTT_EVENT_DATA`**: llegó un mensaje en un tópico suscrito. Se reenvía al callback registrado con `mqtt_mgr_set_on_message_callback()` (`s_msg_callback`).
 - **`MQTT_EVENT_ERROR`**: se registra en el log el tipo de error.
 
-**d) Espera de conexión.** De vuelta en `app_main`, `mqtt_mgr_wait_connected(pdMS_TO_TICKS(10000))` bloquea hasta que llegue `MQTT_EVENT_CONNECTED` o pasen 10 segundos. Si vence el plazo devuelve `ESP_ERR_TIMEOUT` y, por el `ESP_ERROR_CHECK`, el chip se **reinicia**. Es lo que pasa si la contraseña MQTT no coincide con la del broker: el broker rechaza el `CONNECT`, `esp-mqtt` registra un `MQTT_EVENT_ERROR` y el nodo se reinicia cada 10 segundos.
+**d) Espera de conexión.** De vuelta en `app_main`, `mqtt_mgr_wait_connected(pdMS_TO_TICKS(10000))` bloquea hasta que llegue `MQTT_EVENT_CONNECTED` o pasen 10 segundos. Si vence el plazo devuelve `ESP_ERR_TIMEOUT` y `restart_on_failure()` **reinicia** el chip. Es lo que pasa si la contraseña MQTT no coincide con la del broker: el broker rechaza el `CONNECT`, `esp-mqtt` registra un `MQTT_EVENT_ERROR` y el nodo se reinicia cada 10 segundos.
 
 > **`xEventGroupWaitBits(xEventGroup, uxBitsToWaitFor, xClearOnExit, xWaitForAllBits, xTicksToWait)`**
 > - `xEventGroup`: el event group (`s_mqtt_event_group`).
@@ -501,8 +523,9 @@ Los pines se definen en el `.h` de cada device y dependen del `TARGET` de compil
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | DHT | `CONFIG_DHT_PIN` | GPIO 4 | GPIO 3 | S2/S3: 4 · C6: 3 · H2: 2 | En el C3 se eligió un pin libre de JTAG. |
 | PIR | `CONFIG_PIR_PIN` | GPIO 5 | GPIO 5 | GPIO 5 | Igual en todos los chips. |
-| Switch | `CONFIG_SWITCH_PIN` | GPIO 2 | GPIO 8 | GPIO 2 | En el C3 SuperMini es el LED integrado (*active-low*); en el DevKit ESP32, *active-high*. |
-| LED de estado | `CONFIG_STATUS_LED_PIN` (`app_config.h`) | GPIO 2 | GPIO 8 | Deshabilitado | Mismo LED integrado que el switch: en los nodos `switch` el LED de estado se deshabilita. |
+| Switch | `CONFIG_SWITCH_PIN` | GPIO 13 | GPIO 8 | GPIO 2 | En el C3 SuperMini es el LED integrado. Nivel activo por defecto: 0 (*active-low*) en todos los chips (`CONFIG_SWITCH_ACTIVE_LEVEL`). |
+| LED de estado | `CONFIG_STATUS_LED_PIN` (`app_config.h`) | GPIO 2 | GPIO 8 | Deshabilitado | LED integrado de la placa. En el C3 es el mismo pin que el switch, así que en los nodos `switch` del C3 el LED de estado se deshabilita. |
+| Botón de reset | `CONFIG_RESET_BUTTON_PIN` (`app_config.h`) | GPIO 0 | GPIO 9 | S2/S3: 0 · C6/H2: 9 | Botón BOOT integrado, *active-low*. Es un pin de arranque: presionado durante el reset, el chip entra en modo de descarga de firmware. |
 
 ---
 
@@ -519,6 +542,8 @@ Una vez terminado el arranque, las tareas principales que quedan corriendo son:
 | `dht_task` | `dht_device_start()` | Solo en builds `dht`. |
 | `pir_task` | `pir_device_start()` | Solo en builds `pir`. |
 | `led_task` | `led_mgr_init()` | Patrones del LED de estado. No existe si el LED está deshabilitado. |
+| `button_task` | `button_mgr_init()` | Bloqueada hasta la interrupción del botón de reset. Prioridad 3, mayor que la de `main`. |
+| `nimble_host` y tareas del controlador BLE | `wifi_prov_mgr_start_provisioning()` | Solo durante el provisioning: con credenciales guardadas el stack BLE no se inicia. |
 | `IDLE` | FreeRTOS | Se ejecuta cuando ninguna otra tarea está lista. |
 
 Como el callback del switch corre dentro de `mqtt_task`, no debe bloquearse por mucho tiempo: mientras se ejecuta, el cliente MQTT no procesa otros mensajes ni el keep-alive.
@@ -565,11 +590,124 @@ en .../status, que EMQX lleva a InfluxDB
 2. **Reconexión MQTT**: `esp-mqtt` reintenta automáticamente a intervalo fijo (`reconnect_timeout_ms`, 10 s por defecto). Mientras no hay conexión, los devices descartan las publicaciones (`mqtt_mgr_publish_with_flags` devuelve `ESP_ERR_INVALID_STATE`).
 3. **Re-suscripción en cada conexión**: la suscripción se repite dentro de `MQTT_EVENT_CONNECTED`. Como el broker EMQX es efímero, si se reinicia, todos los nodos restablecen sus canales de escucha sin intervención manual.
 4. **Presencia actualizada en cada conexión**: `{"online":true}` se republica en cada `MQTT_EVENT_CONNECTED`, reemplazando el LWT retenido.
-5. **Fallas en el arranque**: si algún paso de `app_main` falla (por ejemplo, el broker no responde en 10 s), `ESP_ERROR_CHECK` reinicia el chip y el arranque completo se repite.
+5. **Fallas en el arranque**: si algún paso de `app_main` falla (por ejemplo, el broker no responde en 10 s), `ESP_ERROR_CHECK` o `restart_on_failure()` reinician el chip y el arranque completo se repite.
+6. **Credenciales WiFi incorrectas**: el provisioning prueba la conexión antes de guardarlas como válidas y, si falla, permite corregirlas desde la app sin reiniciar. Si una red deja de existir o cambia su contraseña, el botón de reset vuelve al provisioning (sección 11).
 
 ---
 
-## 11. Referencias
+## 11. Provisioning WiFi, Botón de Reset y LED de Estado
+
+### 11.1. Por qué provisioning por BLE
+
+Con el SSID y la contraseña en `secrets.h`, cambiar de red obligaba a recompilar y flashear cada placa. El provisioning permite cargarlos en ejecucion desde un smartphone, que es un caso de uso mas practico en la realidad, con el mismo binario para cualquier red.
+
+Una primera idea fue un **portal cautivo por SoftAP**: el ESP abre una red WiFi propia, el celular se conecta y el sistema le muestra un formulario web para cargar la red. Tiene la ventaja de no requerir ninguna app, pero es más complejo de construir: hay que implementar un servidor DNS que redirija al portal, un servidor HTTP con la interfaz del formulario, la validación de los datos, el guardado en NVS y qué hacer si las credenciales no funcionan. Además, si la red del portal es abierta, la contraseña viaja sin cifrar.
+
+Se optó por **BLE con la app de Espressif**, usando el componente oficial `wifi_provisioning` de ESP-IDF, que ya resuelve el protocolo con la app, el escaneo de redes, la prueba de conexión (le informa a la app si falló) y el guardado de las credenciales, con la sesión cifrada mediante *Proof of Possession*. El firmware solo lo configura y reacciona a sus eventos. A cambio, el usuario tiene que instalar la app y el firmware suma el stack de Bluetooth. La app tampoco permite agregar campos propios además de SSID y contraseña; para este proyecto no hacen falta.
+
+### 11.2. Flujo de uso
+
+1. El equipo arranca **sin credenciales** y se anuncia por BLE como `PROV_<tipo>_<últimos 4 hex de la MAC>` (por ejemplo `PROV_dht_9858`). El LED queda en `ESPERANDO_ACCION`. El log serie muestra el nombre, la PoP y el payload para armar un código QR.
+2. En la app: *Provision New Device* → *I don't have a QR code* (o escanear el QR), elegir el dispositivo e ingresar la PoP (`CONFIG_PROV_POP`, `sensorhub` por defecto). En los ajustes de la app, *Encrypted communication* debe quedar en *Secured* (Security 1). La app necesita Bluetooth y, en muchos Android, la ubicación activada. Al conectarse, el LED hace `EXITO` y queda apagado.
+3. La app lista las redes que escaneó el equipo; se elige una y se ingresa la contraseña. El LED pasa a `INICIANDO` mientras el equipo prueba la conexión:
+   - Si falla, la app muestra el motivo (contraseña incorrecta o red no encontrada), el LED vuelve a `ESPERANDO_ACCION` y se puede reintentar sin reiniciar.
+   - Si conecta, el LED hace `EXITO` y el equipo se reinicia.
+4. Arranca con las credenciales guardadas y sigue el recorrido normal de la sección 5.
+
+### 11.3. Implementación: `prov_mgr_run()`
+
+Definida en `prov_mgr.c`. Usa el componente `wifi_provisioning` de ESP-IDF, que implementa el protocolo con la app (sobre `protocomm`), el escaneo de redes, la prueba de conexión y el guardado de las credenciales.
+
+| Llamada | Para qué |
+| :--- | :--- |
+| `wifi_prov_mgr_init(config)` | Inicializa el *manager* con el esquema BLE (`wifi_prov_scheme_ble`) y el handler `WIFI_PROV_SCHEME_BLE_EVENT_HANDLER_FREE_BTDM`, que libera la memoria de Bluetooth cuando el provisioning termina o no hace falta. |
+| `wifi_prov_mgr_is_provisioned(&provisioned)` | Indica si el driver WiFi tiene credenciales guardadas. |
+| `wifi_prov_mgr_deinit()` | Solo si ya hay credenciales: desinicializa el manager, lo que libera la memoria de Bluetooth, y `prov_mgr_run()` retorna. |
+| `esp_event_handler_instance_register(...)` ×2 | Registra `prov_event_handler` para los eventos `WIFI_PROV_EVENT` y `PROTOCOMM_TRANSPORT_BLE_EVENT`. |
+| `wifi_prov_mgr_start_provisioning(WIFI_PROV_SECURITY_1, CONFIG_PROV_POP, service_name, NULL)` | Arranca el anuncio BLE con el nombre `service_name` y la sesión Security 1 con la PoP. También arranca el WiFi para escanear redes. |
+| `wifi_mgr_apply_tx_power()` | Aplica el límite de potencia de TX antes de que el manager pruebe la conexión (las placas que no autentican a potencia máxima también fallarían acá). |
+| `xEventGroupWaitBits(...)` → `esp_restart()` | Espera el fin del provisioning, deja terminar el patrón `EXITO` del LED y reinicia. |
+
+> **`wifi_prov_mgr_start_provisioning(security, wifi_prov_sec_params, service_name, service_key)`**
+> - `security`: versión de seguridad de la sesión. Security 1 hace un intercambio de claves X25519, autentica con la PoP y cifra con AES-CTR.
+> - `wifi_prov_sec_params`: para Security 1, la PoP como `const char *`.
+> - `service_name`: nombre con el que se anuncia por BLE. La app, por defecto, solo lista los que empiezan con `PROV_`.
+> - `service_key`: solo para SoftAP (contraseña de la red); con BLE, `NULL`.
+
+**Eventos (`prov_event_handler`):**
+
+| Evento | Acción |
+| :--- | :--- |
+| `PROTOCOMM_TRANSPORT_BLE_CONNECTED` | La app se conectó: LED → `EXITO`. |
+| `PROTOCOMM_TRANSPORT_BLE_DISCONNECTED` | La app se desconectó: LED → `ESPERANDO_ACCION` (salvo que el provisioning ya haya terminado). |
+| `WIFI_PROV_CRED_RECV` | Llegaron SSID y contraseña: LED → `INICIANDO` mientras prueba la conexión. |
+| `WIFI_PROV_CRED_FAIL` | No pudo conectar (`WIFI_PROV_STA_AUTH_ERROR` o `WIFI_PROV_STA_AP_NOT_FOUND`): `wifi_prov_mgr_reset_sm_state_on_failure()` permite que la app mande credenciales nuevas sin reiniciar. LED → `ESPERANDO_ACCION`. |
+| `WIFI_PROV_CRED_SUCCESS` | Conectó: LED → `EXITO`. El manager detiene el provisioning solo. |
+| `WIFI_PROV_END` | Fin del provisioning: despierta a `prov_mgr_run()`, que reinicia. |
+
+**Dónde quedan las credenciales.** El manager las guarda con el almacenamiento propio del driver WiFi en NVS, al recibirlas y antes de probarlas. Si se corta la energía justo mientras prueba unas incorrectas, el equipo arranca con esas; en ese caso se recupera con el botón de reset (11.4).
+
+**Bluetooth.** El stack BLE es la parte más pesada del provisioning. Se usa **NimBLE**, más liviano que Bluedroid, y se lo recorta en `sdkconfig.defaults` a lo que usa el provisioning (ver 4.3): solo rol periférico (el ESP anuncia y la app se conecta), una conexión, advertising legacy y sin *Security Manager*. El pairing BLE no hace falta porque la sesión ya la cifra Security 1; `protocomm` solo lo usaría con `CONFIG_WIFI_PROV_BLE_FORCE_ENCRYPTION`, que está desactivado.
+
+### 11.4. Botón de reset de credenciales (`button_mgr.c`)
+
+Mantener presionado el botón BOOT `CONFIG_RESET_BUTTON_HOLD_MS` (5 s) borra las credenciales WiFi y reinicia en modo provisioning. Mientras se mantiene, el LED parpadea una vez por segundo (`INICIANDO`), lo que permite contar los segundos; al cumplirse hace `EXITO` y reinicia. Soltarlo antes cancela.
+
+```text
+ Flanco de presión en el GPIO
+        │
+        ▼
+ button_isr()  ── vTaskNotifyGiveFromISR() ──►  button_task (bloqueada en ulTaskNotifyTake)
+  (contexto ISR)                                        │
+                                                       ▼
+                                       ¿sigue presionado? (descarta rebotes)
+                                       LED → override INICIANDO
+                                       lee el pin cada 20 ms durante 5 s
+                                          │                          │
+                                       se soltó                   se cumplió
+                                          ▼                          ▼
+                                   quita el override        esp_wifi_restore()
+                                                            LED → override EXITO
+                                                            esp_restart()
+```
+
+- **Por interrupción**: la interrupción solo marca el inicio de la pulsación. El tiempo se mide leyendo el pin cada 20 ms mientras está presionado, porque hay que detectar si se soltó antes de los 5 s. Fuera de una pulsación, el pin no se lee.
+- **Borrado**: `wifi_mgr_erase_credentials()` llama a `esp_wifi_restore()`, que restaura la configuración WiFi de fábrica en NVS, incluidos el SSID y la contraseña.
+- **Prioridad**: `button_task` tiene prioridad 3, mayor que la tarea `main` (1), para responder aunque el arranque esté ocupado.
+- **Sin carrera con los reinicios del arranque**: `button_mgr_is_held()` vale `true` desde que se presiona hasta que se suelta, o hasta el reinicio si se completó. `restart_on_failure()` (sección 5) espera mientras valga `true`. Sin esto, si el WiFi o MQTT llegaban a su timeout durante la pulsación, el chip se reiniciaba sin borrar las credenciales.
+- **Pin de arranque**: BOOT es GPIO 9 en el C3 y GPIO 0 en el ESP32. Si está presionado durante el reset o al enchufar, el chip entra en modo de descarga de firmware en lugar de arrancar la aplicación: hay que presionarlo con el equipo ya funcionando.
+
+### 11.5. LED de estado (`led_mgr.c`)
+
+El LED muestra el estado de la placa sin necesidad del monitor serie. Tiene cuatro modos (`led_mode_t`), con tiempos configurables en `led_mgr.h` (`CONFIG_LED_*`):
+
+| Modo | Patrón (default) | Cuándo |
+| :--- | :--- | :--- |
+| `INICIANDO` | Parpadeo lento: 500 ms encendido / 500 ms apagado | Conectando al WiFi (arranque o tras una caída); botón de reset presionado |
+| `ESPERANDO_ACCION` | Parpadeo rápido: 250 ms / 250 ms | Provisioning sin la app conectada; credenciales rechazadas |
+| `EXITO` | 3 pulsos de 150 ms / 183 ms (~1 s) y pasa solo a `NORMAL` | WiFi conectado; la app se conectó por BLE; credenciales borradas |
+| `NORMAL` | Apagado, con un destello de 50 ms por mensaje MQTT enviado o recibido | Funcionamiento normal |
+
+**Dos capas de modo.** El modo visible sale de:
+
+- **Modo del sistema**: lo fijan `wifi_mgr`, `prov_mgr` y el resto con `led_mgr_set_mode()`. Pedir el modo en curso no reinicia el patrón (el WiFi avisa una desconexión en cada reintento).
+- **Override**: lo impone el botón con `led_mgr_set_override()` mientras está presionado. Al quitarlo con `led_mgr_clear_override()` vuelve a verse el modo del sistema, aunque haya cambiado durante la pulsación.
+
+Las dos variables se leen y escriben dentro de una **sección crítica**, porque las modifican tareas distintas (el event loop, `mqtt_task`, `button_task`).
+
+**Una sola tarea maneja el GPIO.** `led_task` es la única que toca el pin; los demás módulos solo cambian el modo y le avisan con una notificación de tarea (`xTaskNotify`), así nunca se bloquean esperando al LED. Hay dos avisos: cambio de modo y actividad MQTT. La tarea ejecuta el comportamiento del modo actual:
+
+| Función | Modos | Comportamiento |
+| :--- | :--- | :--- |
+| `show_continuous_blink()` | `INICIANDO`, `ESPERANDO_ACCION` | Prende y apaga en bucle. Cada espera se corta si llega un aviso de cambio de modo (`sleep_unless_mode_changes()`), así el LED reacciona enseguida en lugar de terminar el ciclo. |
+| `show_success()` | `EXITO` | Hace los pulsos completos, sin interrupciones, y vuelve a `NORMAL`, salvo que mientras tanto se haya pedido otro modo. |
+| `show_normal()` | `NORMAL` | Apagado y bloqueada hasta el próximo aviso; si es de actividad MQTT, da un destello. |
+
+El pin y el nivel activo se definen por chip en `app_config.h` (`CONFIG_STATUS_LED_PIN`, `CONFIG_STATUS_LED_ACTIVE_LEVEL`). El LED queda **deshabilitado** si el chip no tiene un LED simple definido (`GPIO_NUM_NC`; las placas S2/S3/C6/H2 traen un LED RGB direccionable) o si el nodo es un `switch` cuyo actuador usa el mismo pin, como en el C3 SuperMini. En ese caso el LED muestra el estado del switch y no el de la conexión.
+
+---
+
+## 12. Referencias
 
 Documentación oficial de ESP-IDF v5.5.6 (las páginas están para ESP32-C3; el selector de la web permite cambiar de chip):
 
@@ -587,9 +725,12 @@ Documentación oficial de ESP-IDF v5.5.6 (las páginas están para ESP32-C3; el 
 - **MQTT** (`esp-mqtt`): [ESP-MQTT](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/protocols/mqtt.html)
 - **TLS** (bundle de certificados): [ESP x509 Certificate Bundle](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/protocols/esp_crt_bundle.html)
 - **GPIO** (configuración, interrupciones): [GPIO & RTC GPIO](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/peripherals/gpio.html)
+- **Provisioning WiFi**: [Wi-Fi Provisioning](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/provisioning/wifi_provisioning.html) · [Protocol Communication (`protocomm`, Security 1)](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/provisioning/protocomm.html)
+- **Bluetooth LE (NimBLE)**: [NimBLE-based Host APIs](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/bluetooth/nimble/index.html)
 
 Librerías externas:
 
 - **cJSON**: [github.com/DaveGamble/cJSON](https://github.com/DaveGamble/cJSON)
 - **esp-idf-lib/dht**: [Documentación](https://esp-idf-lib.github.io/dht/) · [Registro de componentes](https://components.espressif.com/components/esp-idf-lib/dht)
 - **Imagen Docker de ESP-IDF**: [hub.docker.com/r/espressif/idf](https://hub.docker.com/r/espressif/idf)
+- **App ESP BLE Provisioning**: [Android](https://github.com/espressif/esp-idf-provisioning-android) · [iOS](https://github.com/espressif/esp-idf-provisioning-ios)

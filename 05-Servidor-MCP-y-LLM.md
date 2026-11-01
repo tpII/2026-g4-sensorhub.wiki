@@ -62,7 +62,7 @@ La implementación usa el **SDK oficial de Python de MCP, versión 2** (paquete 
 > - [Especificación MCP 2026-07-28, cambios respecto de la anterior](https://modelcontextprotocol.io/specification/2026-07-28/changelog)
 > - [Transporte Streamable HTTP, advertencia de seguridad (validación de `Origin`)](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#security-warning)
 
-El código vive en el paquete `MCP/sensorhub_mcp/`, separado en módulos (`mcp_app.py`, `tools/`, `resources.py`, `mqtt_client.py`, `influx_client.py`, `devices.py`, `config.py`, `timeutils.py`, `main.py`). El criterio general es **usar el mecanismo que el estándar MCP provee para cada cosa** en lugar de resolverla con una tool o con código propio: descripciones y validación en el esquema, errores con `isError`, contexto fijo como Resource, preguntas al usuario con elicitation.
+El código vive en el paquete `MCP/sensorhub_mcp/`, separado en módulos (`mcp_app.py`, `tools/`, `resources.py`, `mqtt_client.py`, `influx_client.py`, `devices.py`, `config.py`, `timeutils.py`, `main.py`) y el paquete `auth/` con la autenticación OAuth (sección 5).
 
 ### 3.1. Instancia del servidor (`mcp_app.py`)
 
@@ -131,6 +131,9 @@ Siguiendo el mismo esquema de parametrizado que los demás componentes del stack
 | `MCP_HOST` / `MCP_PORT` / `MCP_HTTP_PATH` | Bind del servidor MCP y path del endpoint Streamable HTTP |
 | `MCP_STATELESS_HTTP` | Modo stateless para clientes de revisiones anteriores a 2026-07-28 (por defecto `false`; ver sección 3.1) |
 | `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` | Hosts y orígenes aceptados (protección contra DNS rebinding); admiten el comodín de puerto `host:*`. Para exponer el servidor con un túnel hay que agregar su dominio |
+| `MCP_AUTH_ENABLED` | Autenticación OAuth (por defecto `true`; con `false` el servidor queda abierto, solo para desarrollo). Ver sección 5 |
+| `MCP_PUBLIC_URL` | URL pública sin path: *issuer* de OAuth y, con `MCP_HTTP_PATH`, el recurso protegido |
+| `MCP_AUTH_PASSWORD` / `MCP_AUTH_SECRET` | Contraseña de la pantalla de login y clave de firma de tokens y clientes (sección 5.5) |
 | `DEVICE_REGISTRY_PATH` (opcional) | Ruta del registro de dispositivos; por defecto, `devices.csv` en la raíz de `MCP/` |
 
 ### 3.5. Punto de entrada y transporte (`main.py`)
@@ -153,6 +156,7 @@ Se ejecuta con `python -m sensorhub_mcp` (o como contenedor, ver `MCP/README.md`
   - **Revisiones anteriores:** el servidor envía una solicitud `elicitation/create` durante la llamada, lo que requiere sesión (no funciona en modo stateless).
 
   Si el usuario elige, la tool devuelve ese `device_id`; si el cliente no soporta elicitation o el usuario rechaza o cancela, la tool responde con `isError` y el modelo le pregunta al usuario. Es el mecanismo estándar para pedir un dato al usuario desde el servidor, en lugar de devolver una pregunta como si fuera un resultado.
+
 ---
 
 ## 4. Por qué las decisiones de Retain, QoS y Timestamp del Stack condicionan el diseño de cada Tool
@@ -194,3 +198,230 @@ Esta misma lógica **no aplica igual a todas las tools** — depende pura y excl
 - Una tool sobre disponibilidad (`status`, `retain=true`) también podría — con la salvedad de que la mitad "offline" de ese canal (el Last Will) no trae `ts` propio, así que esa rama específica debería interpretarse con la hora de recepción del mensaje en el propio servidor MCP, no con un campo del payload (ver 03, sección 6, subsección Status).
 
 En resumen: antes de decidir cómo debe leer una tool nueva, hay que mirar primero qué garantías tiene el tópico MQTT del que depende — `retain`, QoS y si el payload trae `ts` — porque esas tres decisiones, tomadas en el Stack, son las que determinan si "leer por MQTT" es una opción válida o si InfluxDB sigue siendo la única fuente confiable.
+
+---
+
+## 5. Autenticación del servidor MCP (OAuth 2.1)
+
+### 5.1. Por qué hace falta
+
+Para usar SensorHub desde modelos en la nube (claude.ai, ChatGPT), el servidor MCP tiene que ser alcanzable desde internet. Sin autenticación, cualquiera que conozca la URL podría consultar los sensores y, sobre todo, operar los actuadores (`set_switch_state`). Hacía falta algo que cumpliera estos requisitos:
+
+- **Funcionar con claude.ai y ChatGPT**, que se conectan como "conectores" remotos.
+- **Un solo usuario**, sin permisos ni roles: quien entra tiene acceso a todas las tools.
+- **Arranque en frío solo con el `.env`**, sin base de datos ni volumen.
+- **Logica separada del resto del servidor**, para poder reemplazarlo o desactivarlo sin tocar las tools.
+
+### 5.2. Qué dice el estándar:
+
+**Qué es OAuth 2.1.** OAuth es el protocolo estándar para que una aplicación (el *cliente*) obtenga acceso a un recurso en nombre de un usuario sin conocer su contraseña. Es lo que se usa, por ejemplo, al "iniciar sesión con Google" en otra aplicación. Participan cuatro partes:
+
+- El **usuario**, dueño del recurso.
+- El **cliente**, que quiere usar el recurso: acá, claude.ai o ChatGPT.
+- El **servidor de autorización**, que identifica al usuario y emite los tokens.
+- El **servidor de recursos**, que recibe los pedidos y verifica el token: acá, el servidor MCP.
+
+En el flujo *authorization code*, el que se usa acá:
+
+1. El cliente manda al usuario al servidor de autorización.
+2. El usuario inicia sesión ahí.
+3. El cliente recibe un código y lo canjea por un **access token**.
+4. Con ese token, el cliente llama al servidor de recursos.
+
+El access token vence pronto; para obtener otro sin pedir login de nuevo, el cliente usa un **refresh token**. La contraseña nunca pasa por el cliente.
+
+OAuth 2.1 ([borrador IETF](https://datatracker.ietf.org/doc/draft-ietf-oauth-v2-1/)) no es un protocolo nuevo. Consolida OAuth 2.0 ([RFC 6749](https://datatracker.ietf.org/doc/html/rfc6749)) con las buenas prácticas de seguridad publicadas después:
+
+- **PKCE** ([RFC 7636](https://datatracker.ietf.org/doc/html/rfc7636)) pasa a ser obligatorio en el flujo *authorization code*: evita que alguien que intercepte el código pueda canjearlo.
+- Se eliminan dos flujos inseguros: *implicit*, que entregaba el token directamente en la URL, y *password*, en el que el cliente recibía la contraseña del usuario.
+- La `redirect_uri` tiene que coincidir exactamente con la registrada.
+- Los tokens no pueden viajar en la URL.
+
+Siguiendo la [especificación de autorización de MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization), que es la que implementan los clientes. Sus puntos centrales:
+
+- La autorización se basa en **OAuth 2.1**. El servidor MCP es un *servidor de recursos*: solo acepta *access tokens* emitidos por un *servidor de autorización*.
+- El servidor MCP **debe** publicar sus *Protected Resource Metadata* ([RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728)). Ese documento indica qué servidor de autorización usar. Ante un pedido sin token, el servidor responde `401` con un encabezado `WWW-Authenticate` que apunta a esos metadatos. Así el cliente descubre solo cómo autenticarse, y al usuario le alcanza con la URL del servidor.
+- El servidor de autorización publica sus propios metadatos ([RFC 8414](https://datatracker.ietf.org/doc/html/rfc8414)): dónde están `/authorize`, `/token` y `/register`, y qué métodos soporta.
+- El cliente obtiene un `client_id` con uno de tres mecanismos: *Client ID Metadata Documents* (CIMD, recomendado), registro previo o *Dynamic Client Registration* (DCR, [RFC 7591](https://datatracker.ietf.org/doc/html/rfc7591)).
+- El código de autorización se protege con **PKCE** (`S256`). El cliente indica para qué servidor quiere el token con el parámetro `resource` ([RFC 8707](https://datatracker.ietf.org/doc/html/rfc8707)).
+- El servidor **debe** verificar que cada token fue emitido para él (la *audiencia*) y **no debe** aceptar ni reenviar tokens emitidos para otro (ver [*Token Passthrough*](https://modelcontextprotocol.io/specification/2026-07-28/basic/security_best_practices#token-passthrough) en las buenas prácticas de seguridad).
+- El token viaja en cada pedido en el encabezado `Authorization: Bearer <token>`. La especificación lo dice explícitamente: *"Access tokens MUST NOT be included in the URI query string"*.
+
+**Cómo responde el servidor de SensorHub.** Estos son los pasos del descubrimiento probados con `curl` contra el servidor actual. Para correrlos se define la URL base:
+
+```bash
+# Contra el servidor público
+U=https://mcp.sensorhub.wgr.com.ar
+# o contra el contenedor local (las URLs de las respuestas igual salen con MCP_PUBLIC_URL)
+U=http://localhost:8000
+```
+
+1. **Pedido sin token → `401`.** El encabezado `WWW-Authenticate` indica dónde están los metadatos del recurso:
+
+   ```bash
+   curl -si -X POST "$U/mcp" \
+     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+     -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+   ```
+
+   ```http
+   HTTP/1.1 401 Unauthorized
+   content-type: application/json
+   www-authenticate: Bearer error="invalid_token", error_description="Authentication required", resource_metadata="https://mcp.sensorhub.wgr.com.ar/.well-known/oauth-protected-resource/mcp"
+
+   {"error": "invalid_token", "error_description": "Authentication required"}
+   ```
+
+   Un token inválido o vencido (`-H 'Authorization: Bearer abc.def'`) recibe la misma respuesta.
+
+2. **Protected Resource Metadata (RFC 9728).** Dice cuál es el recurso protegido, qué servidor de autorización lo protege y que el token va solo en el encabezado:
+
+   ```bash
+   curl -s "$U/.well-known/oauth-protected-resource/mcp"
+   ```
+
+   ```json
+   {
+     "resource": "https://mcp.sensorhub.wgr.com.ar/mcp",
+     "authorization_servers": ["https://mcp.sensorhub.wgr.com.ar"],
+     "bearer_methods_supported": ["header"]
+   }
+   ```
+
+   El servidor de autorización es el mismo dominio, porque está embebido en el servidor MCP (sección 5.3).
+
+3. **Metadatos del servidor de autorización (RFC 8414).** Con ellos el cliente sabe a dónde mandar cada paso y que se exige PKCE `S256`:
+
+   ```bash
+   curl -s "$U/.well-known/oauth-authorization-server"
+   ```
+
+   ```json
+   {
+     "issuer": "https://mcp.sensorhub.wgr.com.ar",
+     "authorization_endpoint": "https://mcp.sensorhub.wgr.com.ar/authorize",
+     "token_endpoint": "https://mcp.sensorhub.wgr.com.ar/token",
+     "registration_endpoint": "https://mcp.sensorhub.wgr.com.ar/register",
+     "response_types_supported": ["code"],
+     "grant_types_supported": ["authorization_code", "refresh_token"],
+     "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic"],
+     "code_challenge_methods_supported": ["S256"]
+   }
+   ```
+
+4. **Registro del cliente (DCR, RFC 7591).** El cliente se da de alta solo. El `client_id` que devuelve el servidor contiene los datos del cliente firmados (sección 5.5):
+
+   ```bash
+   curl -s -X POST "$U/register" -H 'Content-Type: application/json' \
+     -d '{"client_name":"prueba curl","redirect_uris":["http://localhost:9999/callback"],"token_endpoint_auth_method":"none"}'
+   ```
+
+   ```json
+   {
+     "client_name": "prueba curl",
+     "redirect_uris": ["http://localhost:9999/callback"],
+     "token_endpoint_auth_method": "none",
+     "grant_types": ["authorization_code", "refresh_token"],
+     "response_types": ["code"],
+     "application_type": "native",
+     "client_id": "eNo9j9FqgjEMhV9l5Fr4EdFhX0VGiW22BmtT2lRQ8d2X_hvm7pBz…Kw1b_N3PZxB75oxFynuLdR9_6kqZUw3KMxZO5619CB0",
+     "client_id_issued_at": 1793565631
+   }
+   ```
+
+5. **Autorización.** Con el `client_id` y un desafío PKCE, `/authorize` redirige a la pantalla de login. Desde ahí sigue el navegador (sección 5.4):
+
+   ```bash
+   CID='<client_id del paso 4>'
+   VERIFIER=$(openssl rand -base64 48 | tr '+/' '-_' | tr -d '=\n')
+   CHALLENGE=$(printf %s "$VERIFIER" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+   curl -si -G "$U/authorize" \
+     --data-urlencode "client_id=$CID" --data-urlencode response_type=code \
+     --data-urlencode redirect_uri=http://localhost:9999/callback \
+     --data-urlencode "code_challenge=$CHALLENGE" --data-urlencode code_challenge_method=S256 \
+     --data-urlencode state=xyz --data-urlencode resource=https://mcp.sensorhub.wgr.com.ar/mcp
+   ```
+
+   ```http
+   HTTP/1.1 302 Found
+   cache-control: no-store
+   location: https://mcp.sensorhub.wgr.com.ar/oauth/login?request=ekoZGnjTNLNCwtgl-whYPESNU7ahpwRxXwetK4sKQZI
+   ```
+
+   Con un `resource` distinto del endpoint MCP no se muestra el login: el servidor devuelve el error al cliente, como indica OAuth, redirigiendo a su `redirect_uri`:
+
+   ```http
+   HTTP/1.1 302 Found
+   location: http://localhost:9999/callback?error=invalid_target&error_description=Recurso+desconocido%3A+https%3A%2F%2Fotro.ejemplo.com%2Fmcp&state=xyz
+   ```
+
+
+### 5.3. Alternativas evaluadas
+
+| Alternativa | Por qué no |
+| :--- | :--- |
+| **Token secreto en el path de la URL** (p. ej. `https://dominio/<token>/mcp`) | Era lo más simple de implementar y funciona con cualquier cliente. Lo descartamos porque la credencial *es* la URL: para cambiar el token hay que editar la URL del conector en cada cliente. Además, la URL queda en historiales, logs de proxies y capturas de pantalla, y va en contra del espíritu de la especificación, que prohíbe llevar el token en la URL (sección 5.2). No es un mecanismo del estándar. |
+| **Token fijo en el encabezado `Authorization`** | Respeta el transporte del token, pero los clientes en la nube no lo obtienen así: siguen el descubrimiento y el flujo OAuth de la sección 5.2. |
+| **Servidor de autorización aparte** (Keycloak, Authelia, etc.) | Es la separación que propone la especificación, y la [documentación del SDK](https://py.sdk.modelcontextprotocol.io/run/authorization/) la recomienda para servidores nuevos: el servidor MCP solo verifica tokens (`TokenVerifier`). Para un único usuario sumaba un servicio más, con su propia base de datos o volumen y su configuración, sin ninguna ventaja funcional. |
+| **Servidor de autorización embebido** (elegida) | El SDK oficial ofrece la interfaz `OAuthAuthorizationServerProvider`. Con ella, el SDK monta los endpoints estándar (metadatos, `/authorize`, `/token`, `/register`) y valida PKCE, `redirect_uri` y la autenticación del cliente. Nuestro código solo decide qué emitir y qué aceptar. Todo queda en el paquete `auth/`, y `mcp_app.py` solo lo conecta. |
+
+### 5.4. Flujo
+
+```mermaid
+sequenceDiagram
+    participant C as Cliente (claude.ai / ChatGPT)
+    participant U as Usuario (navegador)
+    participant S as Servidor MCP SensorHub
+    C->>S: POST /mcp (sin token)
+    S-->>C: 401 + WWW-Authenticate (resource_metadata)
+    C->>S: GET /.well-known/oauth-protected-resource/mcp y /.well-known/oauth-authorization-server
+    C->>S: POST /register (DCR)
+    S-->>C: client_id firmado
+    C->>U: abre /authorize (PKCE + resource)
+    U->>S: GET /authorize → redirige a /oauth/login
+    U->>S: POST /oauth/login (contraseña)
+    S-->>U: 302 a la redirect_uri del cliente con el código
+    U->>C: código de autorización
+    C->>S: POST /token (código + code_verifier)
+    S-->>C: access token (1 h) + refresh token (30 días)
+    C->>S: POST /mcp con Authorization: Bearer ...
+```
+
+1. El cliente llama al endpoint sin token y recibe `401` con la ubicación de los metadatos.
+2. Lee los metadatos y se registra solo en `/register`.
+3. Abre en el navegador la página de `/authorize`, que redirige a la pantalla de login.
+4. Con la contraseña correcta, el servidor emite un código de autorización de un solo uso (5 min) y vuelve al cliente.
+5. El cliente canjea el código en `/token` y obtiene los tokens.
+6. Cuando vence el *access token*, el cliente usa el *refresh token* para pedir otro sin volver a pedir login.
+
+### 5.5. Decisiones de diseño
+
+- **Un usuario y sin scopes.** No hay permisos que diferenciar, así que los tokens dan acceso a todas las tools. Todos se emiten a nombre del mismo sujeto (`sensorhub-admin`).
+- **Pantalla de login propia (`login.py`).** El SDK no trae pantalla de login: el paso en el que el usuario se identifica queda a cargo de cada servidor. La pantalla muestra el nombre del cliente y el sitio al que va a volver. Como el registro es abierto, cualquiera puede registrar un cliente con cualquier nombre. Ver el destino real permite reconocer un pedido que no inició uno mismo, el riesgo que la especificación describe en [*Confused Deputy*](https://modelcontextprotocol.io/specification/2026-07-28/basic/security_best_practices#confused-deputy-problem). La página se sirve con encabezados que impiden incrustarla en otro sitio y guardarla en caché.
+- **Fuerza bruta acotada.** Contraseña de 12 caracteres como mínimo, demora de 1 s tras cada error, intentos atendidos de a uno y como máximo 5 por pedido de login. Las comparaciones son de tiempo constante (`hmac.compare_digest`).
+- **Sin estado: tokens y clientes firmados.** Los *access* y *refresh tokens* no se guardan: llevan sus datos (tipo, vencimiento, cliente) firmados con HMAC-SHA256, y el servidor los verifica recalculando la firma. Con el registro de clientes pasa lo mismo: el `client_id` que entrega `/register` contiene los datos del cliente (nombre, `redirect_uris`) comprimidos y firmados, y el `client_secret` se deriva de él. Así el servidor arranca en frío solo con el `.env`, y un reinicio o una recreación del contenedor no desconecta ningún conector. Los tokens no son JWT porque el único que los verifica es este mismo servidor; un formato propio simple alcanza y evita otra dependencia.
+- **Contraseña y secreto separados.** Hay dos valores con efectos distintos:
+  - La clave que firma los tokens se deriva de `MCP_AUTH_SECRET` **y** de `MCP_AUTH_PASSWORD`. Al cambiar la contraseña, todos los tokens dejan de valer y los clientes piden login otra vez.
+  - La clave que firma los clientes depende solo del secreto. Por eso los conectores siguen registrados y no hace falta tocar su URL, que era el requisito principal.
+  - Cambiar `MCP_AUTH_SECRET` invalida también los clientes, y hay que volver a agregar los conectores.
+  - El servidor no arranca si el secreto tiene menos de 32 caracteres o coincide con la contraseña.
+- **Audiencia del token (RFC 8707).** El único recurso que protege el servidor es su endpoint MCP (`MCP_PUBLIC_URL` + `MCP_HTTP_PATH`). `/authorize` rechaza con `invalid_target` un pedido para otro recurso, y el SDK verifica en cada llamada que el token sea para este endpoint (`validate_token_resource`), como exige la especificación.
+- **Vencimientos.** El *access token* dura 1 hora: OAuth 2.1 recomienda tokens de acceso de vida corta. El *refresh token* dura 30 días, para no pedir login cada hora. El código de autorización dura 5 minutos y el pedido de login 10.
+- **Lo único en memoria.** Los pedidos de login pendientes y los códigos de autorización viven minutos, así que se guardan en memoria. Si el servidor se reinicia en medio de un login, solo hay que reintentarlo.
+- **Desactivable para desarrollo.** Con `MCP_AUTH_ENABLED=false` no se monta ninguna ruta de OAuth y el servidor queda abierto, como antes. Viene activada por defecto, para que olvidarse la variable no deje el servidor expuesto.
+
+### 5.6. Limitaciones y pendientes
+
+- **Sin revocación individual.** Como los tokens no se guardan, no se pueden revocar de a uno, y el endpoint `/revoke` está deshabilitado. Para cortar todas las sesiones se cambia la contraseña.
+- **Una sola réplica.** Los códigos de autorización viven en la memoria del proceso. Con varias réplicas detrás de un balanceador, el canje podría caer en otra réplica y fallar.
+- **DCR está marcado como obsoleto.** En la revisión 2026-07-28, la especificación recomienda CIMD y mantiene DCR solo por compatibilidad. El proveedor embebido del SDK (v2.3.0) implementa DCR, y claude.ai y ChatGPT lo siguen aceptando. Si los clientes dejaran de usarlo, habría que sumar CIMD.
+- **Proveedor embebido.** La documentación del SDK aclara que `auth_server_provider` es anterior a la separación entre servidor de autorización y de recursos, y recomienda esa separación para servidores nuevos. Como todo está en el paquete `auth/`, pasar a un servidor de autorización externo implicaría reemplazar ese paquete por un `TokenVerifier`, sin tocar las tools.
+- **Parámetro `iss` en la respuesta ([RFC 9207](https://datatracker.ietf.org/doc/html/rfc9207)).** Los metadatos no declaran `authorization_response_iss_parameter_supported`. ChatGPT lo pide y, si falta, usa una URL de retorno específica por conector, que el servidor acepta igual porque registra la que el cliente declare. Queda como mejora.
+
+> 📖 **Documentación de referencia:**
+>
+> - [Especificación MCP 2026-07-28 — Authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) y [Security Best Practices](https://modelcontextprotocol.io/specification/2026-07-28/basic/security_best_practices)
+> - [SDK de Python v2 — Authorization](https://py.sdk.modelcontextprotocol.io/run/authorization/)
+> - [Claude — Authentication for connectors](https://claude.com/docs/connectors/building/authentication)
+> - [OpenAI Apps SDK — Authentication](https://developers.openai.com/apps-sdk/build/auth)
+> - [OAuth 2.1 (borrador IETF)](https://datatracker.ietf.org/doc/draft-ietf-oauth-v2-1/), [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728), [RFC 8414](https://datatracker.ietf.org/doc/html/rfc8414), [RFC 7591](https://datatracker.ietf.org/doc/html/rfc7591), [RFC 8707](https://datatracker.ietf.org/doc/html/rfc8707), [RFC 7636 (PKCE)](https://datatracker.ietf.org/doc/html/rfc7636)
