@@ -62,12 +62,14 @@ La implementación usa el **SDK oficial de Python de MCP, versión 2** (paquete 
 > - [Especificación MCP 2026-07-28, cambios respecto de la anterior](https://modelcontextprotocol.io/specification/2026-07-28/changelog)
 > - [Transporte Streamable HTTP, advertencia de seguridad (validación de `Origin`)](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports#security-warning)
 
-El código vive en el paquete `MCP/sensorhub_mcp/`, separado en módulos (`mcp_app.py`, `tools/`, `resources.py`, `mqtt_client.py`, `influx_client.py`, `devices.py`, `config.py`, `timeutils.py`, `main.py`) y el paquete `auth/`, que verifica los tokens de Keycloak (sección 5).
+El código vive en el paquete `MCP/sensorhub_mcp/`, separado en módulos (`mcp_app.py`, `tools/`, `resources.py`, `mqtt_client.py`, `influx_client.py`, `devices.py`, `config.py`, `timeutils.py`, `main.py`) y el paquete `auth/`, que verifica los tokens de Keycloak (sección 5 y [[08. OAuth|08-OAuth]]).
 
 ### 3.1. Instancia del servidor (`mcp_app.py`)
 
 ```python
-mcp = MCPServer(name="SensorHub", instructions=INSTRUCTIONS, lifespan=lifespan)
+token_verifier = build_token_verifier()   # None si MCP_AUTH_ENABLED=false
+mcp = MCPServer(name="SensorHub", instructions=INSTRUCTIONS, lifespan=lifespan,
+                **oauth_server_options(token_verifier))
 
 HTTP_TRANSPORT_OPTIONS = {
     "host": MCP_HOST, "port": MCP_PORT, "streamable_http_path": MCP_HTTP_PATH,
@@ -80,11 +82,12 @@ HTTP_TRANSPORT_OPTIONS = {
 }
 ```
 
-En la versión 2 del SDK, el constructor solo recibe lo que describe al servidor; las opciones del transporte se pasan a `mcp.run()` (sección 3.5).
+En la versión 2 del SDK, el constructor solo recibe lo que describe al servidor (más, si la autenticación está activa, el verificador de tokens y sus ajustes); las opciones del transporte se pasan a `mcp.run()` (sección 3.5).
 
 - **`instructions`:** texto que el cliente le entrega al modelo al conectarse, con el contexto que vale para todas las tools (qué es un `device_id`, cuándo usar `resolve_device_id`, que existe el Resource de tipos). Es el lugar estándar para esa guía, en vez de repetirla en cada docstring.
 - **`lifespan`:** hook de arranque y cierre del servidor. Crea una sola vez el cliente de InfluxDB (con su pool de conexiones HTTP) al iniciar y lo cierra al apagar; las tools lo obtienen desde el contexto (`ctx.request_context.lifespan_context`). El cliente MQTT, en cambio, se sigue creando por llamada a propósito (sección 4).
 - **`transport_security`:** la especificación de Streamable HTTP exige validar el encabezado `Origin` para evitar ataques de *DNS rebinding* (que una página web maliciosa abierta en el navegador le hable al servidor local). El SDK activa esa protección por su cuenta solo cuando el servidor escucha en `localhost`; como el contenedor escucha en `0.0.0.0`, se activa explícitamente con listas configurables de hosts y orígenes. Un `Host` no permitido recibe 421 y un `Origin` no permitido, 403.
+- **`token_verifier` y `auth`:** `build_token_verifier()` y `oauth_server_options()` (paquete `auth/`) conectan la verificación de los tokens de Keycloak con el SDK. Con `MCP_AUTH_ENABLED=false` devuelven `None` y un diccionario vacío, y el servidor queda abierto. Ver [[08. OAuth|08-OAuth]], sección 3.
 - **`stateless_http`:** la revisión 2026-07-28 del protocolo ya es sin estado. Para los clientes de revisiones anteriores (que usan el *handshake* `initialize` y una sesión), esta opción hace que cada petición se atienda sin sesión, lo que permite correr varias réplicas detrás de un balanceador. Está desactivada por defecto porque, sin sesión, esos clientes no pueden recibir elicitation (sección 3.6).
 - **Registros (*logs*):** la revisión 2026-07-28 declara obsoleta la capacidad `logging` del protocolo (SEP-2577) y recomienda escribir en `stderr` o usar OpenTelemetry. El servidor usa el módulo `logging` de Python, cuya salida se ve con `docker logs sensorhub_mcp`. La versión primitiva escribía con `print` (los datos de arranque, la falla de conexión al *broker* y los errores de InfluxDB); con `logging` cada mensaje lleva su fecha, su nivel (`INFO`, `WARNING`, `ERROR`) y el módulo que lo emitió, y los niveles se pueden filtrar sin tocar el código. Además, el módulo `logging` de Python escribe en `stderr` por defecto, y Docker junta `stdout` y `stderr` en `docker logs`; por eso lo que hace el servidor ya cumple la recomendación de la especificación, sin código adicional.
 
@@ -131,10 +134,10 @@ Siguiendo el mismo esquema de parametrizado que los demás componentes del stack
 | `MCP_HOST` / `MCP_PORT` / `MCP_HTTP_PATH` | Bind del servidor MCP y path del endpoint Streamable HTTP |
 | `MCP_STATELESS_HTTP` | Modo stateless para clientes de revisiones anteriores a 2026-07-28 (por defecto `false`; ver sección 3.1) |
 | `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` | Hosts y orígenes aceptados (protección contra DNS rebinding); admiten el comodín de puerto `host:*`. Para exponer el servidor con un túnel hay que agregar su dominio |
-| `MCP_AUTH_ENABLED` | Verificación de tokens (por defecto `true`; con `false` el servidor queda abierto, solo para desarrollo). Ver sección 5 |
+| `MCP_AUTH_ENABLED` | Verificación de tokens (por defecto `true`; con `false` el servidor queda abierto, solo para desarrollo). Ver [[08. OAuth\|08-OAuth]] |
 | `MCP_PUBLIC_URL` | URL pública sin path. Con `MCP_HTTP_PATH` forma el recurso protegido, que es la audiencia que tienen que traer los tokens |
 | `AUTH_PUBLIC_URL` / `KC_REALM` | URL pública de Keycloak y realm del MCP. El `docker-compose.yml` arma con ellos el emisor esperado (`MCP_AUTH_ISSUER`) y la URL interna de las claves públicas (`MCP_AUTH_JWKS_URL`) |
-| `KC_ADMIN_USERNAME` / `KC_ADMIN_PASSWORD` / `KC_DB_PASSWORD` | Administrador de Keycloak y contraseña de su base. Los usa Keycloak, no el servidor MCP (sección 5.5) |
+| `KC_ADMIN_USERNAME` / `KC_ADMIN_PASSWORD` / `KC_DB_PASSWORD` | Administrador de Keycloak y contraseña de su base. Los usa Keycloak, no el servidor MCP ([[08. OAuth\|08-OAuth]], sección 4) |
 | `DEVICE_REGISTRY_PATH` (opcional) | Ruta del registro de dispositivos; por defecto, `devices.csv` en la raíz de `MCP/` |
 
 ### 3.5. Punto de entrada y transporte (`main.py`)
@@ -202,236 +205,6 @@ En resumen: antes de decidir cómo debe leer una tool nueva, hay que mirar prime
 
 ---
 
-## 5. Autenticación del servidor MCP (OAuth 2.1 con Keycloak)
+## 5. Autenticación
 
-### 5.1. Por qué hace falta
-
-Para usar SensorHub desde modelos en la nube (claude.ai, ChatGPT), el servidor MCP tiene que ser alcanzable desde internet. Sin autenticación, cualquiera que conozca la URL podría consultar los sensores y, sobre todo, operar los actuadores (`set_switch_state`). Hacía falta algo que cumpliera estos requisitos:
-
-- **Funcionar con los clientes MCP remotos** (claude.ai, ChatGPT, Claude Code, MCP Inspector). Se conectan solo con la URL del servidor y esperan el flujo OAuth que define la especificación de MCP: no aceptan otra forma de autenticarse.
-- **Usuarios dados de alta por un administrador**, sin registro abierto. Quien tiene un usuario habilitado tiene acceso a todas las tools.
-- **Que la autenticación no sea código del servidor MCP.** El eje del proyecto es el servidor MCP y sus tools. La autenticación es una exigencia de los clientes y una protección para las tools, no una funcionalidad del proyecto, así que no conviene mantener código de seguridad propio.
-
-Por eso la autenticación se delega en **[Keycloak](https://www.keycloak.org/)**, un servidor de autorización de código abierto, y el servidor MCP solo verifica los tokens que emite.
-
-### 5.2. Qué dice el estándar
-
-**Qué es OAuth 2.1.** OAuth es el protocolo estándar para que una aplicación (el *cliente*) obtenga acceso a un recurso en nombre de un usuario sin conocer su contraseña. Es lo que se usa, por ejemplo, al "iniciar sesión con Google" en otra aplicación. Participan cuatro partes:
-
-- El **usuario**, dueño del recurso.
-- El **cliente**, que quiere usar el recurso: acá, claude.ai o ChatGPT.
-- El **servidor de autorización**, que identifica al usuario y emite los tokens: acá, Keycloak.
-- El **servidor de recursos**, que recibe los pedidos y verifica el token: acá, el servidor MCP.
-
-En el flujo *authorization code*, el que se usa acá:
-
-1. El cliente manda al usuario al servidor de autorización.
-2. El usuario inicia sesión ahí.
-3. El cliente recibe un código y lo canjea por un **access token**.
-4. Con ese token, el cliente llama al servidor de recursos.
-
-El access token vence pronto; para obtener otro sin pedir login de nuevo, el cliente usa un **refresh token**. La contraseña nunca pasa por el cliente ni por el servidor MCP.
-
-OAuth 2.1 ([borrador IETF](https://datatracker.ietf.org/doc/draft-ietf-oauth-v2-1/)) no es un protocolo nuevo. Consolida OAuth 2.0 ([RFC 6749](https://datatracker.ietf.org/doc/html/rfc6749)) con las buenas prácticas de seguridad publicadas después:
-
-- **PKCE** ([RFC 7636](https://datatracker.ietf.org/doc/html/rfc7636)) pasa a ser obligatorio en el flujo *authorization code*: evita que alguien que intercepte el código pueda canjearlo.
-- Se eliminan dos flujos inseguros: *implicit*, que entregaba el token directamente en la URL, y *password*, en el que el cliente recibía la contraseña del usuario.
-- La `redirect_uri` tiene que coincidir exactamente con la registrada.
-- Los tokens no pueden viajar en la URL.
-
-La [especificación de autorización de MCP](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization), que es la que implementan los clientes, se apoya en OAuth 2.1. Sus puntos centrales:
-
-- El servidor MCP es un *servidor de recursos*: solo acepta *access tokens* emitidos por un *servidor de autorización*.
-- El servidor MCP **debe** publicar sus *Protected Resource Metadata* ([RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728)). Ese documento indica qué servidor de autorización usar. Ante un pedido sin token, el servidor responde `401` con un encabezado `WWW-Authenticate` que apunta a esos metadatos. Así el cliente descubre solo cómo autenticarse, y al usuario le alcanza con la URL del servidor.
-- El servidor de autorización publica sus propios metadatos ([RFC 8414](https://datatracker.ietf.org/doc/html/rfc8414)): dónde están los endpoints de autorización, de tokens y de registro, y qué métodos soporta.
-- El cliente obtiene un `client_id` con uno de tres mecanismos: *Client ID Metadata Documents* (CIMD, recomendado), registro previo o *Dynamic Client Registration* (DCR, [RFC 7591](https://datatracker.ietf.org/doc/html/rfc7591)).
-- El código de autorización se protege con **PKCE** (`S256`). El cliente indica para qué servidor quiere el token con el parámetro `resource` ([RFC 8707](https://datatracker.ietf.org/doc/html/rfc8707)).
-- El servidor MCP **debe** verificar que cada token fue emitido para él (la *audiencia*) y **no debe** aceptar ni reenviar tokens emitidos para otro (ver [*Token Passthrough*](https://modelcontextprotocol.io/specification/2026-07-28/basic/security_best_practices#token-passthrough) en las buenas prácticas de seguridad).
-- El token viaja en cada pedido en el encabezado `Authorization: Bearer <token>`. La especificación lo dice explícitamente: *"Access tokens MUST NOT be included in the URI query string"*.
-
-**Cómo responde SensorHub.** Estos son los pasos del descubrimiento probados con `curl` contra el servidor actual. Para correrlos se definen las URLs base del servidor MCP y de Keycloak:
-
-```bash
-U=https://mcp.sensorhub.wgr.com.ar
-A=https://auth.sensorhub.wgr.com.ar
-```
-
-1. **Pedido sin token → `401`.** El servidor MCP responde con el encabezado `WWW-Authenticate`, que indica dónde están los metadatos del recurso:
-
-   ```bash
-   curl -si -X POST "$U/mcp" \
-     -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
-     -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
-   ```
-
-   ```http
-   HTTP/2 401
-   www-authenticate: Bearer error="invalid_token", error_description="Authentication required", resource_metadata="https://mcp.sensorhub.wgr.com.ar/.well-known/oauth-protected-resource/mcp"
-
-   {"error": "invalid_token", "error_description": "Authentication required"}
-   ```
-
-   Un token inválido, vencido o emitido para otro servicio (`-H 'Authorization: Bearer abc.def'`) recibe la misma respuesta.
-
-2. **Protected Resource Metadata (RFC 9728).** Es lo único del flujo que publica el servidor MCP. Dice cuál es el recurso protegido, que lo protege el realm `sensorhub` de Keycloak y que el token va solo en el encabezado:
-
-   ```bash
-   curl -s "$U/.well-known/oauth-protected-resource/mcp"
-   ```
-
-   ```json
-   {
-     "resource": "https://mcp.sensorhub.wgr.com.ar/mcp",
-     "authorization_servers": ["https://auth.sensorhub.wgr.com.ar/realms/sensorhub"],
-     "bearer_methods_supported": ["header"]
-   }
-   ```
-
-   Desde acá, el cliente habla con Keycloak.
-
-3. **Metadatos del servidor de autorización (RFC 8414).** Keycloak los publica en la ruta de RFC 8414. Con ellos el cliente sabe a dónde mandar cada paso (extracto):
-
-   ```bash
-   curl -s "$A/.well-known/oauth-authorization-server/realms/sensorhub"
-   ```
-
-   ```json
-   {
-     "issuer": "https://auth.sensorhub.wgr.com.ar/realms/sensorhub",
-     "authorization_endpoint": "https://auth.sensorhub.wgr.com.ar/realms/sensorhub/protocol/openid-connect/auth",
-     "token_endpoint": "https://auth.sensorhub.wgr.com.ar/realms/sensorhub/protocol/openid-connect/token",
-     "registration_endpoint": "https://auth.sensorhub.wgr.com.ar/realms/sensorhub/clients-registrations/openid-connect",
-     "jwks_uri": "https://auth.sensorhub.wgr.com.ar/realms/sensorhub/protocol/openid-connect/certs",
-     "code_challenge_methods_supported": ["plain", "S256"],
-     "authorization_response_iss_parameter_supported": true
-   }
-   ```
-
-   Los metadatos listan todo lo que Keycloak sabe hacer (también los flujos *implicit* y *password*, y PKCE `plain`). Lo que aplica a los clientes de SensorHub lo fija la configuración del realm: un cliente que se registra solo queda con *authorization code* y *refresh token*, y la política del realm exige PKCE `S256` (sección 5.5).
-
-4. **Registro del cliente (DCR, RFC 7591).** El cliente se da de alta solo, sin credenciales (extracto):
-
-   ```bash
-   curl -s -X POST "$A/realms/sensorhub/clients-registrations/openid-connect" -H 'Content-Type: application/json' \
-     -d '{"client_name":"prueba curl","redirect_uris":["http://localhost:9999/callback"],"token_endpoint_auth_method":"none"}'
-   ```
-
-   ```json
-   {
-     "client_id": "f4329e30-c003-4ea3-8498-2729ddedbe79",
-     "client_name": "prueba curl",
-     "redirect_uris": ["http://localhost:9999/callback"],
-     "token_endpoint_auth_method": "none",
-     "grant_types": ["authorization_code", "refresh_token"],
-     "registration_access_token": "eyJhbGciOiJIUzUxMiIs…"
-   }
-   ```
-
-   Un cliente de prueba como este se borra con el `registration_access_token` de la respuesta: `curl -X DELETE -H "Authorization: Bearer <registration_access_token>" "$A/realms/sensorhub/clients-registrations/openid-connect/<client_id>"` (responde `204`).
-
-5. **Autorización.** Con el `client_id` y un desafío PKCE, el endpoint de autorización muestra la pantalla de login de Keycloak. Desde ahí sigue el navegador (sección 5.4):
-
-   ```bash
-   CID='<client_id del paso 4>'
-   VERIFIER=$(openssl rand -base64 48 | tr '+/' '-_' | tr -d '=\n')
-   CHALLENGE=$(printf %s "$VERIFIER" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
-   curl -si -G "$A/realms/sensorhub/protocol/openid-connect/auth" \
-     --data-urlencode "client_id=$CID" --data-urlencode response_type=code \
-     --data-urlencode redirect_uri=http://localhost:9999/callback \
-     --data-urlencode "code_challenge=$CHALLENGE" --data-urlencode code_challenge_method=S256 \
-     --data-urlencode state=xyz --data-urlencode scope=openid
-   ```
-
-   ```http
-   HTTP/2 200
-       <title>Inicia sesión en SensorHub</title>
-   ```
-
-   Sin el desafío PKCE no se muestra el login: Keycloak devuelve el error al cliente, como indica OAuth, redirigiendo a su `redirect_uri` (y con el parámetro `iss` de [RFC 9207](https://datatracker.ietf.org/doc/html/rfc9207)):
-
-   ```http
-   HTTP/2 302
-   location: http://localhost:9999/callback?error=invalid_request&error_description=Missing+parameter%3A+code_challenge_method&state=xyz&iss=https%3A%2F%2Fauth.sensorhub.wgr.com.ar%2Frealms%2Fsensorhub
-   ```
-
-### 5.3. Alternativas evaluadas
-
-| Alternativa | Por qué no |
-| :--- | :--- |
-| **Token secreto en el path de la URL** (p. ej. `https://dominio/<token>/mcp`) | Era lo más simple de implementar y funciona con cualquier cliente. Lo descartamos porque la credencial *es* la URL: para cambiar el token hay que editar la URL del conector en cada cliente. Además, la URL queda en historiales, logs de proxies y capturas de pantalla, y va en contra del espíritu de la especificación, que prohíbe llevar el token en la URL (sección 5.2). No es un mecanismo del estándar. |
-| **Token fijo en el encabezado `Authorization`** | Respeta el transporte del token, pero los clientes en la nube no lo obtienen así: siguen el descubrimiento y el flujo OAuth de la sección 5.2. |
-| **Servidor de autorización dentro del servidor MCP** | El SDK ofrece la interfaz `OAuthAuthorizationServerProvider` para que el propio servidor MCP emita los tokens. Obliga a escribir y mantener dentro del proyecto todo lo que rodea al login: la pantalla, la protección contra fuerza bruta, la emisión y la revocación de tokens, el registro de clientes y la gestión de usuarios. Eso desvía el foco de las tools, y la [documentación del SDK](https://py.sdk.modelcontextprotocol.io/run/authorization/) recomienda separar los dos servidores en los proyectos nuevos. |
-| **Keycloak como servidor de autorización** (elegida) | Implementa lo que pide la especificación de MCP (metadatos RFC 8414, DCR, PKCE, tokens JWT con claves publicadas) y tiene una [guía oficial para usarlo con MCP](https://www.keycloak.org/securing-apps/mcp-authz-server). Se configura sin código, permite varios usuarios, cerrar sesiones y revocar clientes desde su consola, y deja al servidor MCP como servidor de recursos, que es la separación que propone la especificación. A cambio suma dos contenedores al compose (Keycloak y su base Postgres). |
-
-### 5.4. Arquitectura y flujo
-
-Keycloak y su base corren en el mismo `docker-compose.yml` que el servidor MCP (`MCP/`). Hacia internet, Traefik publica de Keycloak solo lo necesario para el flujo: el realm `sensorhub`, los archivos estáticos del login y los metadatos de RFC 8414. La consola de administración y el realm `master` no se publican: la consola responde solo en la máquina del servidor (`http://localhost:8081`).
-
-```mermaid
-sequenceDiagram
-    participant C as Cliente (claude.ai / ChatGPT)
-    participant U as Usuario (navegador)
-    participant M as Servidor MCP
-    participant K as Keycloak (realm sensorhub)
-    C->>M: POST /mcp (sin token)
-    M-->>C: 401 + WWW-Authenticate (resource_metadata)
-    C->>M: GET /.well-known/oauth-protected-resource/mcp
-    M-->>C: authorization_servers = realm sensorhub
-    C->>K: GET metadatos (RFC 8414)
-    C->>K: POST clients-registrations (DCR)
-    K-->>C: client_id
-    C->>U: abre el endpoint de autorización (PKCE)
-    U->>K: login (usuario y contraseña) + consentimiento
-    K-->>U: 302 a la redirect_uri del cliente con el código
-    U->>C: código de autorización
-    C->>K: POST token (código + code_verifier)
-    K-->>C: access token (15 min) + refresh token
-    C->>M: POST /mcp con Authorization: Bearer ...
-    M->>M: verifica firma (JWKS), emisor, vencimiento y audiencia
-```
-
-1. El cliente llama al endpoint MCP sin token y recibe `401` con la ubicación de los metadatos del recurso.
-2. Los metadatos lo mandan a Keycloak, donde se registra solo.
-3. Abre en el navegador la página de autorización de Keycloak. El usuario inicia sesión y, la primera vez, acepta la pantalla de consentimiento, que muestra qué cliente pide acceso.
-4. El cliente canjea el código en Keycloak y obtiene los tokens.
-5. Con el access token llama al servidor MCP, que lo verifica sin consultar a Keycloak: solo necesita sus claves públicas.
-6. Cuando vence el access token, el cliente pide otro a Keycloak con el refresh token, sin volver a pedir login.
-
-### 5.5. Decisiones de diseño
-
-**En el servidor MCP (paquete `auth/`).** Es solo un verificador de tokens: no guarda nada, no tiene pantalla de login ni conoce a los usuarios.
-
-- **Verificación local de JWT.** Keycloak firma los access tokens como JWT (RS256). En cada pedido, `KeycloakTokenVerifier` (`verifier.py`) verifica la firma con las claves públicas del realm (JWKS), que el emisor (`iss`) sea el realm configurado, que no haya vencido y que la audiencia (`aud`) sea el endpoint MCP. El algoritmo está fijado en RS256, para no aceptar tokens firmados de otra forma (por ejemplo, `none`).
-- **Claves por la red interna.** El JWKS se baja de `http://sensorhub_keycloak:8080/...`, sin pasar por el dominio público, y se guarda en caché una hora. Si llega un token firmado con una clave desconocida, se vuelve a pedir: así se acompaña la rotación de claves de Keycloak.
-- **Sin estado.** Como el servidor no guarda tokens ni sesiones, cualquier réplica puede verificar cualquier token, y un reinicio no desconecta a nadie.
-- **Metadatos y audiencia con el SDK.** El SDK publica los *Protected Resource Metadata* y comprueba en cada llamada que el token sea para este endpoint (`validate_token_resource`), a partir de `AuthSettings` en `auth/__init__.py`.
-- **Desactivable para desarrollo.** Con `MCP_AUTH_ENABLED=false` el servidor queda abierto. Viene activada por defecto, para que olvidarse la variable no deje el servidor expuesto.
-
-**En Keycloak (realm `sensorhub`).** La configuración está versionada en `MCP/keycloak/realm-sensorhub.json` y Keycloak la importa la primera vez que arranca, con las URLs tomadas del `.env`. Si el realm ya existe, no lo toca. La guía paso a paso está en `MCP/keycloak/configurar-keycloak.md` del repositorio.
-
-- **Un realm dedicado al MCP, sin roles.** No hay registro de usuarios ni recuperación de contraseña: los usuarios los crea un administrador desde la consola, y todo usuario habilitado tiene acceso a todas las tools. Para quitar el acceso se deshabilita el usuario.
-- **Audiencia por client scope.** Keycloak no pone la URL del MCP en `aud` y no usa el parámetro `resource` de RFC 8707 para elegirla. Por eso el realm tiene un client scope por defecto, `sensorhub-mcp`, con un mapper que agrega `aud` = endpoint MCP a los tokens de todos los clientes, incluidos los que se registran solos.
-- **Emisor fijo.** La *Frontend URL* del realm es `AUTH_PUBLIC_URL`, así el emisor de los tokens es siempre `https://<dominio-auth>/realms/sensorhub`, sin importar por dónde llegue el pedido. Keycloak no tiene un hostname global (`KC_HOSTNAME_STRICT=false`): con uno, el realm `master` también usaría el dominio público, que Traefik no publica, y la consola local no cargaría.
-- **Registro dinámico abierto, con consentimiento.** Cualquier cliente MCP puede registrarse (se quitó la política *Trusted Hosts*), pero un cliente registrado no obtiene nada sin un usuario del realm. Cada cliente nuevo muestra una pantalla de consentimiento con su nombre (el riesgo que la especificación describe como [*Confused Deputy*](https://modelcontextprotocol.io/specification/2026-07-28/basic/security_best_practices#confused-deputy-problem)), y las políticas de fábrica limitan la cantidad de clientes (200) y los scopes y mappers que pueden pedir.
-- **PKCE `S256` obligatorio** para todos los clientes, con una *client policy* del realm.
-- **Fuerza bruta.** Tras 5 contraseñas incorrectas, Keycloak bloquea al usuario con una espera creciente de hasta 15 minutos.
-- **Vencimientos.** El access token dura 15 minutos: OAuth 2.1 recomienda tokens de acceso de vida corta. La sesión dura hasta 90 días, con 30 de inactividad, y el refresh token vale lo que la sesión, para que los conectores no pidan login seguido.
-- **Base persistente.** Keycloak guarda en Postgres (volumen `sensorhub_keycloak_db`) los clientes registrados, las sesiones, los usuarios y las claves de firma. Sin ella, cada reinicio obligaría a volver a agregar los conectores, porque claude.ai y ChatGPT guardan el `client_id` que obtuvieron al registrarse.
-
-### 5.6. Limitaciones y pendientes
-
-- **Revocación con demora.** Al deshabilitar un usuario o cerrar sus sesiones, ya no puede renovar tokens, pero el access token que tenga sigue valiendo hasta que vence (15 minutos como máximo), porque el servidor MCP no consulta a Keycloak en cada pedido.
-- **Sin permisos por tool.** Todos los usuarios pueden usar todas las tools. Si hiciera falta, por ejemplo, un usuario de solo lectura, se podría definir un scope en Keycloak y hacer que el servidor MCP lo exija en las tools que operan actuadores.
-- **Registro abierto.** Cualquiera puede registrar un cliente con cualquier nombre. La defensa es el consentimiento: hay que rechazar los pedidos que no se iniciaron desde un cliente propio y revisar de vez en cuando los clientes registrados.
-- **DCR está marcado como obsoleto.** En la revisión 2026-07-28, la especificación recomienda CIMD y mantiene DCR solo por compatibilidad. claude.ai y ChatGPT siguen usando DCR, y los metadatos del realm no declaran soporte de CIMD. Si los clientes dejaran de usar DCR, habría que ver si Keycloak lo incorpora.
-- **Configuración fija al importar.** El JSON del realm solo se aplica al crearlo. Si cambian `AUTH_PUBLIC_URL` o `MCP_PUBLIC_URL`, hay que actualizar la *Frontend URL* y la audiencia desde la consola (o borrar el volumen y volver a importar).
-- **Una instancia de Keycloak.** El servidor MCP puede correr en varias réplicas, pero Keycloak corre en una sola. Si se cae, los tokens ya emitidos siguen funcionando hasta vencer, pero no se pueden iniciar sesiones nuevas ni renovar tokens.
-
-> 📖 **Documentación de referencia:**
->
-> - [Especificación MCP 2026-07-28 — Authorization](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) y [Security Best Practices](https://modelcontextprotocol.io/specification/2026-07-28/basic/security_best_practices)
-> - [Keycloak como servidor de autorización de MCP](https://www.keycloak.org/securing-apps/mcp-authz-server) y [registro de clientes en Keycloak](https://www.keycloak.org/securing-apps/client-registration)
-> - [SDK de Python v2 — Authorization](https://py.sdk.modelcontextprotocol.io/run/authorization/)
-> - [Claude — Authentication for connectors](https://claude.com/docs/connectors/building/authentication)
-> - [OpenAI Apps SDK — Authentication](https://developers.openai.com/apps-sdk/build/auth)
-> - [OAuth 2.1 (borrador IETF)](https://datatracker.ietf.org/doc/draft-ietf-oauth-v2-1/), [RFC 9728](https://datatracker.ietf.org/doc/html/rfc9728), [RFC 8414](https://datatracker.ietf.org/doc/html/rfc8414), [RFC 7591](https://datatracker.ietf.org/doc/html/rfc7591), [RFC 8707](https://datatracker.ietf.org/doc/html/rfc8707), [RFC 7636 (PKCE)](https://datatracker.ietf.org/doc/html/rfc7636), [RFC 9207](https://datatracker.ietf.org/doc/html/rfc9207)
+El servidor exige un token de acceso emitido por Keycloak en cada pedido al endpoint MCP. Del lado del servidor, la autenticación se reduce a un verificador de tokens (paquete `auth/`) y a la publicación de los metadatos que los clientes MCP necesitan para autenticarse; no tiene pantalla de login ni guarda usuarios ni sesiones. Todo lo relacionado con la seguridad del servidor está en [[08. OAuth|08-OAuth]]

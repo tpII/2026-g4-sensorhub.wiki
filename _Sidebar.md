@@ -8,6 +8,7 @@
 * [[05. Servidor MCP y LLM|05-Servidor-MCP-y-LLM]]
 * [[06. Diseño de Tools MCP por Dispositivo|06-Diseno-de-Tools-MCP-por-Dispositivo]]
 * [[07. Firmwares y Dispositivos ESP32|07-Firmwares-y-Dispositivos-ESP32]]
+* [[08. OAuth|08-OAuth]]
 * [[Anexo. Bitácora|Bitacora]]
 
 ---

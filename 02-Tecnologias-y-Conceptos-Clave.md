@@ -94,4 +94,4 @@ La especificación de MCP adopta OAuth 2.1 para los servidores remotos, y los cl
 
 Keycloak es un servidor de autorización de código abierto. En SensorHub cumple un rol auxiliar: existe porque los clientes MCP exigen OAuth y para que nadie sin usuario pueda invocar las tools. Registra a los clientes, muestra el login y emite los tokens; el servidor MCP solo verifica que cada token sea válido y haya sido emitido para él.
 
-Se eligió Keycloak porque implementa lo que pide la especificación de MCP sin escribir código (registro dinámico de clientes, PKCE, metadatos estándar), y así el código del proyecto sigue concentrado en el servidor MCP y sus tools. El detalle está en [[05. Servidor MCP y LLM|05-Servidor-MCP-y-LLM]], sección 5.
+Se eligió Keycloak porque implementa lo que pide la especificación de MCP sin escribir código (registro dinámico de clientes, PKCE, metadatos estándar), y así el código del proyecto sigue concentrado en el servidor MCP y sus tools. El detalle está en [[08. OAuth|08-OAuth]].
