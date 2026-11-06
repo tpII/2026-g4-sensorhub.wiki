@@ -79,3 +79,19 @@ dht_telemetry,device_type=dht,device_id=983dae529858 temperature=22.5,humidity=4
 Se eligió InfluxDB porque **EMQX puede escribir en ella de forma nativa** a través del Rule Engine, sin intermediarios. La combinación EMQX + InfluxDB reemplaza lo que normalmente requeriría un servicio dedicado de ingesta, reduciendo la complejidad operativa del stack.
 
 ---
+
+---
+
+## Autenticación: OAuth 2.1 y Keycloak
+
+### El concepto: OAuth 2.1
+
+OAuth es el protocolo estándar para que una aplicación obtenga acceso a un recurso en nombre de un usuario sin conocer su contraseña: el usuario inicia sesión en un *servidor de autorización*, que le entrega a la aplicación un token, y el servicio protegido (*servidor de recursos*) solo verifica ese token. OAuth 2.1 consolida OAuth 2.0 con sus buenas prácticas de seguridad, como PKCE obligatorio.
+
+La especificación de MCP adopta OAuth 2.1 para los servidores remotos, y los clientes MCP en la nube (claude.ai, ChatGPT) solo se conectan a un servidor protegido siguiendo ese flujo.
+
+### La elección: Keycloak
+
+Keycloak es un servidor de autorización de código abierto. En SensorHub cumple un rol auxiliar: existe porque los clientes MCP exigen OAuth y para que nadie sin usuario pueda invocar las tools. Registra a los clientes, muestra el login y emite los tokens; el servidor MCP solo verifica que cada token sea válido y haya sido emitido para él.
+
+Se eligió Keycloak porque implementa lo que pide la especificación de MCP sin escribir código (registro dinámico de clientes, PKCE, metadatos estándar), y así el código del proyecto sigue concentrado en el servidor MCP y sus tools. El detalle está en [[05. Servidor MCP y LLM|05-Servidor-MCP-y-LLM]], sección 5.
