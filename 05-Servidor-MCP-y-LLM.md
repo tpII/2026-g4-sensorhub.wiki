@@ -183,7 +183,7 @@ Lo que sigue se contrastó con la especificación MCP en su última revisión, *
 
 | Requisito de la especificación | Evidencia en las respuestas |
 |---|---|
-| `content` con bloques tipados | `content[0].type = "text"` en los tres casos |
+| `content` con bloques tipados | `content[0].type = "text"` en los dos casos |
 | `structuredContent` conforme al `outputSchema` | `{"result": <string>}` cumple el esquema `{"result": string}` (requerido) |
 | JSON serializado también en `content` por compatibilidad | El bloque `text` repite el mismo mensaje que `structuredContent.result` |
 | Errores de ejecución con `isError: true` | El caso 2 |
@@ -192,7 +192,7 @@ Lo que sigue se contrastó con la especificación MCP en su última revisión, *
 ### 3.3. Clientes hacia los backends del stack
 
 - `InfluxDBClient` (paquete `influxdb-client`, en `influx_client.py`): ejecuta las consultas Flux contra el bucket de InfluxDB. Se crea una vez en el lifespan; las consultas reutilizadas por las tools (`query_latest_climate`, `query_field_aggregate`, `query_latest_telemetry`) reciben ese cliente como primer argumento.
-- `paho.mqtt.client` (paquete `paho-mqtt`, en `mqtt_client.py`): hoy se usa para leer mensajes retenidos con `fetch_mqtt_retained` (sección 4); más adelante servirá también para publicar comandos y esperar la confirmación de los actuadores en el camino de comando. Todos los clientes se crean con `get_mqtt_client()`, que les carga el usuario y la contraseña del MCP (`username_pw_set`), porque el broker rechaza conexiones sin credenciales ([[04. Infraestructura y Pipeline|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.1).
+- `paho.mqtt.client` (paquete `paho-mqtt`, en `mqtt_client.py`): se usa para leer mensajes retenidos con `fetch_mqtt_retained` (sección 4) y para publicar comandos y esperar la confirmación de los actuadores con `publish_command_and_wait_feedback` (camino de comando, usado por `set_switch_state`). Todos los clientes se crean con `get_mqtt_client()`, que les carga el usuario y la contraseña del MCP (`username_pw_set`), porque el broker rechaza conexiones sin credenciales ([[04. Infraestructura y Pipeline|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.1).
 
 Ambas bibliotecas son síncronas; por eso las tools las ejecutan con `run_blocking` (sección 3.2).
 
@@ -289,7 +289,7 @@ El servidor exige un token fijo en cada pedido: `Authorization: Bearer <MCP_AUTH
 - **Implementación (`auth.py`):** un middleware ASGI que compara el token con `hmac.compare_digest` (comparación en tiempo constante). Por eso `main.py` arma la aplicación HTTP con `mcp.streamable_http_app()` y la sirve con uvicorn, en lugar de usar `mcp.run()`: es la forma de envolverla con el middleware. No hay metadatos de OAuth, login, usuarios ni sesiones.
 - **Clientes:** claude.ai permite cargar encabezados fijos (*Request headers*) en un conector personalizado, para servidores que se autentican con una API key o un bearer token en lugar de OAuth ([documentación](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp)). Claude Code lo recibe con `--header`, y el MCP Inspector, en *Custom Headers*.
 - **Generación y rotación:** `openssl rand -hex 32`. Para rotarlo, se cambia `MCP_AUTH_TOKEN` en `MCP/.env`, se recrea el contenedor y se actualiza en cada cliente.
-- **Limitaciones:** el token es compartido (no distingue usuarios), no vence y no hay permisos por tool: quien lo tenga puede invocar todas, incluidas las que operan actuadores. Va solo en el `.env` (ignorado por Git) y en la configuración del conector, y siempre sobre HTTPS (Traefik termina el TLS).
+- **Limitaciones:** el token es compartido (no distingue usuarios), no vence y no hay permisos por tool: quien lo tenga puede invocar todas, incluidas las que operan actuadores. Va solo en el `.env` (ignorado por Git) y en la configuración del conector, y siempre sobre HTTPS (Tailscale Funnel termina el TLS; ver la Bitácora).
 
 ### 5.1. Qué es un middleware ASGI y cómo se usa acá
 

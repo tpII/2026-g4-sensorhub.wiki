@@ -62,7 +62,7 @@ Para garantizar la seguridad del hardware, el controlador en C debera implementa
 - **Respuesta ante payloads inválidos:** Si llega un JSON mal formado o con valores no reconocidos (ej. `{"state": "ON"}` o `{"state": "1"}`):
   - El microcontrolador **no conmuta el pin GPIO**.
   - **No emite falso feedback** en el canal de telemetría.
-  - Emite un mensaje de advertencia en el log serial (`ESP_LOGW`).
+  - Emite un mensaje en el log serial: `ESP_LOGW` ante valores no reconocidos y `ESP_LOGE` si el JSON está mal formado.
 
 Estas reglas podrian extenderse a futuros actuadores de otros tipos, lo importante es mantener un mismo estandar a lo largo de todo el proyecto.
 
@@ -94,7 +94,7 @@ Hay tres lugares posibles donde puede originarse el timestamp de un punto en Inf
 | **EMQX** (`now_timestamp('millisecond')` en la regla SQL) ← *este pipeline, solo cuando falta `ts`* | Alta — hora de llegada al broker | Timestamps distintos → **2 puntos separados** |
 | **InfluxDB** (sin timestamp en el Line Protocol) | Menor — hora de ingesta | Timestamps distintos → **2 puntos separados** |
 
-Las cuatro reglas (`dht`, `pir`, `switch`, `status`) extraen `coalesce(payload.ts, now_timestamp('millisecond'))` y lo escriben como timestamp explícito del Line Protocol, con `precision=ms`. En la práctica esto combina las dos primeras filas: el caso normal es la primera fila (el payload siempre trae su `ts`, puesto por el dispositivo al momento de generar el mensaje), y la segunda fila queda como respaldo para el único caso en que no hay `ts` disponible — el Last Will de `status` (ver sección 5). La tercera fila (sin ningún timestamp, InfluxDB asignando por su cuenta) ya no ocurre en ningún caso de este pipeline.
+Las cuatro reglas (`dht`, `pir`, `switch`, `status`) extraen `coalesce(payload.ts, now_timestamp('millisecond'))` y lo escriben como timestamp explícito del Line Protocol, con `precision=ms`. En la práctica esto combina las dos primeras filas: el caso normal es la primera fila (el payload trae su `ts`, puesto por el dispositivo al momento de generar el mensaje, mientras su reloj esté sincronizado), y la segunda fila queda como respaldo para los casos en que no hay `ts` disponible: el Last Will de `status` (ver sección 5) y los mensajes de un dispositivo cuyo reloj todavía no sincronizó por SNTP (ver más abajo). La tercera fila (sin ningún timestamp, InfluxDB asignando por su cuenta) ya no ocurre en ningún caso de este pipeline.
 
 Importante: los simuladores Python usan el reloj del propio contenedor Docker (`time.time()`) para generar `ts`, no un servidor NTP dedicado — razonable para este entorno de desarrollo, porque Docker Desktop/el host ya sincronizan su reloj por su cuenta. El firmware real del ESP32, que no tiene reloj de tiempo real propio con batería en la mayoría de las placas de desarrollo, sincroniza su hora por SNTP al arrancar (módulo `time_mgr`, ver [[07. Firmwares y Dispositivos ESP32|07-Firmwares-y-Dispositivos-ESP32]], sección 5.3). Mientras el reloj no esté sincronizado, el firmware omite `ts` en vez de mandar una hora de 1970, y la regla cae en `now_timestamp()` igual que con el Last Will.
 
@@ -136,6 +136,8 @@ El análisis de arriba asume mensajes que, tarde o temprano, recorren todo el pi
 Los comandos al switch son **idempotentes por naturaleza**: ejecutar `{"state": "off"}` N veces seguidas produce el mismo estado que ejecutarlo una sola vez. El firmware simplemente escribe el mismo nivel lógico en el pin GPIO.
 
 El switch debe tener **Retain en su canal de telemetría** (`switch/telemetry`): el último estado confirmado por hardware queda disponible para cualquier cliente que se suscriba, lo cual es deseable para que el servidor MCP pueda conocer el estado actual sin esperar una nueva emisión.
+
+> **Limitación actual del firmware:** el switch arranca apagado y no publica su estado al conectarse, solo al recibir un comando. Si la placa se reinicia con la carga encendida, el mensaje retenido puede decir `on` mientras la salida física está apagada, hasta el próximo comando. Queda pendiente que el firmware publique su estado inicial al conectar.
 
 | Escenario | Resultado |
 |:---|:--- |

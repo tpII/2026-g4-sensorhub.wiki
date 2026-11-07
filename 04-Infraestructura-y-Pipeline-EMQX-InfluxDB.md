@@ -56,8 +56,8 @@ El motor de reglas de EMQX 5 procesa cada mensaje entrante en memoria a través 
 
 Define un pool de conexiones HTTP persistentes hacia el endpoint de ingesta de InfluxDB v2:
 
-- **URL Base**: `http://influxdb:8086`
-- **Headers de Autorización**: `Authorization: Token ${INFLUXDB_TOKEN}`
+- **URL Base**: `http://sensorhub_influxdb:8086`
+- **Headers de Autorización**: `Authorization: Token ${INFLUXDB_ADMIN_TOKEN}`
 - **Gestión de Conexiones**: Keep-alive y reintentos automáticos en caso de indisponibilidad temporal del motor de base de datos.
 
 ### Etapa 2: Reglas SQL de Segmentación
@@ -81,12 +81,12 @@ Las funciones `split(topic, '/')` y `nth(índice, lista)` permiten extraer de fo
 
 ### Etapa 3: Acción HTTP y Generador de Line Protocol
 
-La acción asociada al conector HTTP construye dinámicamente el payload en formato InfluxDB Line Protocol antes de emitir la petición `POST /api/v2/write?bucket=...&org=...&precision=ns`.
+La acción asociada al conector HTTP construye dinámicamente el payload en formato InfluxDB Line Protocol antes de emitir la petición `POST /api/v2/write?org=...&bucket=...&precision=ms`.
 
 La sintaxis de Line Protocol seguira la estructura:
 
 ```
-<measurement>,<tag_key>=<tag_value> <field_key>=<field_value> [<timestamp_ns>]
+<measurement>,<tag_key>=<tag_value> <field_key>=<field_value> [<timestamp_ms>]
 ```
 
 ---
@@ -136,35 +136,39 @@ Para persisitir el estado de los sensores y que puedan ser consumidos por el MCP
 - **SQL**:
 
   ```sql
-  SELECT nth(3, split(topic, '/')) as id, payload.temperature as temp, payload.humidity as hum
+  SELECT nth(2, split(topic, '/')) as device_type, nth(3, split(topic, '/')) as device_id,
+         payload.temperature as temperature, payload.humidity as humidity,
+         coalesce(payload.ts, now_timestamp('millisecond')) as ts
   FROM "sensorhub/dht/+/telemetry"
   ```
 
 - **Line Protocol**:
 
   ```
-  dht_telemetry,device_id=${id},device_type=dht temperature=${temp},humidity=${hum}
+  dht_telemetry,device_type=${device_type},device_id=${device_id} temperature=${temperature},humidity=${humidity} ${ts}
   ```
 
-  Las variables `${id}`, `${temp}` y `${hum}` son sustituidas por los valores extraídos en el SQL. El resultado es un punto de InfluxDB donde `device_id` y `device_type` son **tags** (indexados, usados para filtrar) y `temperature` / `humidity` son **fields** (los valores numéricos de la medición). El timestamp lo asigna InfluxDB al momento de la escritura. Aunque se podria obtener de un timestamp en el payload.
+  Las variables `${device_type}`, `${device_id}`, `${temperature}`, `${humidity}` y `${ts}` son sustituidas por los valores extraídos en el SQL. El resultado es un punto de InfluxDB donde `device_id` y `device_type` son **tags** (indexados, usados para filtrar) y `temperature` / `humidity` son **fields** (los valores numéricos de la medición). El timestamp es el `ts` que trae el payload (epoch en milisegundos, puesto por el dispositivo); si el payload no lo trae, `coalesce` lo reemplaza por la hora de llegada al broker (`now_timestamp('millisecond')`). Por eso la URL de escritura usa `precision=ms`. Las reglas reales también extraen `clientid as client_id`, que no se usa en el Line Protocol.
 
 
 ### 2. Telemetría PIR (`sensorhub/pir/+/telemetry`)
 
-El `value` numérico **no se lee del payload** (el firmware solo publica `motion`): la regla lo calcula en el propio `SELECT` mediante un `CASE WHEN`, evitando que el dispositivo tenga que publicar un campo redundante.
+El `value` numérico **no se lee del payload** (el firmware solo publica `motion` y `ts`): la regla lo calcula en el propio `SELECT` mediante un `CASE WHEN`, evitando que el dispositivo tenga que publicar un campo redundante.
 
 - **SQL**:
 
   ```sql
-  SELECT nth(3, split(topic, '/')) as id, payload.motion as motion,
-         (CASE WHEN payload.motion = true THEN 1 ELSE 0 END) as val
+  SELECT nth(2, split(topic, '/')) as device_type, nth(3, split(topic, '/')) as device_id,
+         payload.motion as motion,
+         (CASE WHEN payload.motion = true THEN 1 ELSE 0 END) as value,
+         coalesce(payload.ts, now_timestamp('millisecond')) as ts
   FROM "sensorhub/pir/+/telemetry"
   ```
 
 - **Line Protocol**:
 
   ```
-  pir_telemetry,device_id=${id},device_type=pir motion=${motion},value=${val}i
+  pir_telemetry,device_type=${device_type},device_id=${device_id} motion=${motion},value=${value}i ${ts}
   ```
 
 ### 3. Telemetría Switch (`sensorhub/switch/+/telemetry`)
@@ -174,15 +178,17 @@ Mismo criterio que en PIR: `value` se deriva de `state` dentro de la regla, no v
 - **SQL**:
 
   ```sql
-  SELECT nth(3, split(topic, '/')) as id, payload.state as st,
-         (CASE WHEN payload.state = 'on' THEN 1 ELSE 0 END) as val
+  SELECT nth(2, split(topic, '/')) as device_type, nth(3, split(topic, '/')) as device_id,
+         payload.state as state,
+         (CASE WHEN payload.state = 'on' THEN 1 ELSE 0 END) as value,
+         coalesce(payload.ts, now_timestamp('millisecond')) as ts
   FROM "sensorhub/switch/+/telemetry"
   ```
 
 - **Line Protocol**:
 
   ```
-  switch_telemetry,device_id=${id},device_type=switch state="${st}",value=${val}i
+  switch_telemetry,device_type=${device_type},device_id=${device_id} state="${state}",value=${value}i ${ts}
   ```
 
 ### 4. Estado de Conexión y LWT (`sensorhub/+/+/status`)
@@ -190,15 +196,17 @@ Mismo criterio que en PIR: `value` se deriva de `state` dentro de la regla, no v
 - **SQL**:
 
   ```sql
-  SELECT nth(2, split(topic, '/')) as type, nth(3, split(topic, '/')) as id, payload.online as online,
-         (CASE WHEN payload.online = true THEN 1 ELSE 0 END) as val
+  SELECT nth(2, split(topic, '/')) as device_type, nth(3, split(topic, '/')) as device_id,
+         payload.online as online,
+         (CASE WHEN payload.online = true THEN 1 ELSE 0 END) as value,
+         coalesce(payload.ts, now_timestamp('millisecond')) as ts
   FROM "sensorhub/+/+/status"
   ```
 
 - **Line Protocol**:
 
   ```
-  device_status,device_id=${id},device_type=${type} online=${online},value=${val}i
+  device_status,device_type=${device_type},device_id=${device_id} online=${online},value=${value}i ${ts}
   ```
 
 Con esta arquitectura, cualquier desconexión física de un nodo (detectada por el broker MQTT mediante LWT) se transforma inmediatamente en un punto de datos `online=false,value=0i` dentro de InfluxDB, permitiendo auditar la disponibilidad histórica de los sensores sin depender de la retención interna del broker.

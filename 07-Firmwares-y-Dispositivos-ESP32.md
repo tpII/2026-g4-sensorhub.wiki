@@ -298,7 +298,7 @@ Definida en `mqtt_mgr.c`. Recibe como `client_id` el `device_id`, así cada nodo
 
 | Campo | Valor | Significado |
 | :--- | :--- | :--- |
-| `broker.address.uri` | `CONFIG_BROKER_URI` | URI completa, por ejemplo `mqtts://<dominio-del-broker>:443` (configuración actual) o `mqtt://192.168.0.190:1883` (broker en la LAN, sin TLS). El esquema (`mqtt`, `mqtts`, `ws`, `wss`) define el transporte. Con `mqtts` el host tiene que ser el dominio y no una IP, porque el certificado del broker está emitido para ese nombre. |
+| `broker.address.uri` | `CONFIG_BROKER_URI` | URI completa, por ejemplo `mqtts://<hostname-del-broker>:10000` (configuración actual: el hostname de Tailscale Funnel, `sensorhub.tailf54415.ts.net`, puerto 10000) o `mqtt://192.168.0.190:1883` (broker en la LAN, sin TLS). El esquema (`mqtt`, `mqtts`, `ws`, `wss`) define el transporte. Con `mqtts` el host tiene que ser el hostname y no una IP, porque el certificado del broker está emitido para ese nombre. |
 | `credentials.client_id` | `device_id` | Identificador del cliente MQTT. |
 | `credentials.username` / `credentials.authentication.password` | `CONFIG_MQTT_USERNAME/PASSWORD` | Usuario `esp` y su contraseña (de `secrets.h`). El código solo los carga si el usuario no está vacío, pero el broker exige credenciales, así que siempre tienen que estar. |
 | `session.last_will.topic` | tópico `status` | Tópico del **Last Will and Testament** (LWT). |
@@ -487,6 +487,7 @@ La ISR hace lo mínimo indispensable porque se ejecuta interrumpiendo cualquier 
 - **Patrón**: receptivo a comandos. Escucha el tópico `command` y confirma el estado aplicado en `telemetry`.
 - **Comando**: `{"state":"on"}` o `{"state":"off"}`, en minúsculas. Cualquier otro valor de `state` se rechaza; los campos adicionales (como el `ts` que incluye el MCP) se ignoran.
 - **Feedback**: `{"state":"on"|"off","ts":...}` (`ts` solo si la hora está sincronizada, ver 5.3) con QoS 1 y **retain** (`CONFIG_SWITCH_TELEMETRY_QOS` / `CONFIG_SWITCH_TELEMETRY_RETAIN`), para que cualquier cliente que se conecte después conozca el estado actual sin esperar un cambio.
+- **Limitación actual:** el switch arranca con la salida en nivel inactivo (apagado) y **no publica su estado al conectarse**, solo al recibir un comando. Si la placa se reinicia con la carga encendida, el mensaje retenido del broker sigue diciendo `on` aunque la salida esté apagada, hasta el próximo comando. Pendiente: publicar el estado inicial en `telemetry` al conectar.
 - **Suscripción a comandos**: QoS 1 (`CONFIG_SWITCH_COMMAND_QOS`). Todas estas constantes están en `switch_device.h`.
 - **Idempotencia**: aplicar `on` dos veces deja el mismo estado y repite el mismo feedback, por lo que los duplicados de QoS 1 no causan problemas.
 
