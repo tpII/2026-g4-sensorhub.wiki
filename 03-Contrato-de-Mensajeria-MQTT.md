@@ -14,7 +14,7 @@ sensorhub/<device_type>/<device_id>/<canal>
 
 - **`sensorhub`:** Dominio raíz global.
 - **`<device_type>`:** Clase funcional del dispositivo (`dht`, `pir`, `switch`).
-- **`<device_id>`:** Identificador físico unívoco del microcontrolador. Derivado de la **dirección MAC Wi-Fi de fábrica** del chip en minúsculas sin separadores (ejemplo: `983dae529858`).
+- **`<device_id>`:** Identificador físico unívoco del microcontrolador. Derivado de la **dirección MAC Wi-Fi de fábrica** del chip en minúsculas sin separadores (ejemplo: `983dae529858`). Los simuladores usan el mismo formato, con un mismo carácter repetido para distinguirlos de los dispositivos reales (`aaaaaaaaaaaa` DHT, `bbbbbbbbbbbb` PIR, `cccccccccccc` switch); el servidor MCP no acepta ningún otro formato de `device_id`.
 - **`<canal>`:**
   - `telemetry`: Datos de sensado, eventos de detección o acuses de estado emitidos por el nodo.
   - `command`: Órdenes remotas recibidas por actuadores.
