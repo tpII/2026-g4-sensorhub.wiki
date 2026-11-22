@@ -117,3 +117,9 @@ Respecto al nodo switch: se decidió dejarlo implementado en esta instancia porq
 **Publicación del MCP y del broker en internet Pt 2.** Se modifico la implementacion anterior que requeria de 1 computadora con IP publica, aunque habia quedado funcionando correctamente, implicaba un punto de falla extra en todo el sistema. Se simplifico por levantar en el mismo cliente de tailscale la opcion de "Funnel" que permite exponer servicios a internet usando un dominio asignado por Tailscale, y con terminacion TLS por el mismo cliente (otra simplificacion que no debemos manejar), la desventaja es que solo se cuentan con 3 posibles puertos (443, 8443 y 10000) y un unico hostname, por lo que no se puede utilizar un proxy inverso como en la implementacion anterior para diferenciar servicios por virtualHost. Sin embargo como solo debemos exponer el MQTT para el firmware y el MCP para los agentes cloud, se definio el 443 para el MCP y el 10000 para el MQTTs (terminacion TLS en el cliente tailscale con reenvio al EMQX por el 1883 MQTT).
 
 **Redaccion del informe de avance.**
+
+## Semana del 16 al 22 de noviembre
+
+**Disponibilidad del sensor en las tools del PIR.** Detectamos que las tools del PIR podían responder "no hubo movimiento" aunque el sensor hubiera estado apagado o sin conexión parte del rango, y esa respuesta es engañosa: sin datos no hay forma de saber si hubo moviemientos o no. Lo mismo pasa con el conteo de eventos y con la última detección (pudo haber movimientos posteriores sin registrar). Ahora las tres tools consultan, además de `pir_telemetry`, `device_status.online` del mismo dispositivo y calculan los intervalos en que no estuvo online.
+
+Detalle en la página [[06. Diseño de Tools MCP por Dispositivo|06-Diseno-de-Tools-MCP-por-Dispositivo]], sección 3.2.
