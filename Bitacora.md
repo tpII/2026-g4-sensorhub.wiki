@@ -123,3 +123,18 @@ Respecto al nodo switch: se decidió dejarlo implementado en esta instancia porq
 **Disponibilidad del sensor en las tools del PIR.** Detectamos que las tools del PIR podían responder "no hubo movimiento" aunque el sensor hubiera estado apagado o sin conexión parte del rango, y esa respuesta es engañosa: sin datos no hay forma de saber si hubo moviemientos o no. Lo mismo pasa con el conteo de eventos y con la última detección (pudo haber movimientos posteriores sin registrar). Ahora las tres tools consultan, además de `pir_telemetry`, `device_status.online` del mismo dispositivo y calculan los intervalos en que no estuvo online.
 
 Detalle en la página [[06. Diseño de Tools MCP por Dispositivo|06-Diseno-de-Tools-MCP-por-Dispositivo]], sección 3.2.
+
+## Semana del 23 al 29 de noviembre
+
+**Cliente MCP con chat web.** Para mostrar el recorrido completo de una consulta entre el usuario, el modelo y el servidor MCP, implementamos un cliente MCP propio con una página de chat que muestra cada mensaje que entra o sale (`trace`). Decisiones principales:
+
+- **Partir de la guía oficial.** Tomamos el ejemplo completo de [Build an MCP client](https://modelcontextprotocol.io/docs/2026-07-28/develop/build-client) y le hicimos solo los cambios mínimos: transporte Streamable HTTP con el token del MCP en lugar de *stdio*, página web con FastAPI en lugar del chat de consola, el registro de cada mensaje y las `instructions` del servidor en el *system prompt*.
+- **Modelo propio servido por vLLM.** Usamos un modelo Qwen servido por vLLM, que implementa la Messages API de Anthropic, así que se usa el mismo SDK de Anthropic de la guía apuntando a otra URL.
+- **Revisión 2026-07-28 de MCP**, con la versión 2 del SDK de Python: sin sesión ni `initialize`, así que el cliente abre una conexión nueva en cada consulta y no guarda nada entre consultas.
+- ***Elicitation*.** Si una tool necesita que el usuario elija entre varios dispositivos, la página muestra la pregunta con un botón por opción. Cada consulta tiene su propio identificador, para que dos chats en paralelo no mezclen sus preguntas.
+
+Resultado: el cliente funciona de punta a punta. Lo probamos con consultas sin tools, con un error de tool, con una elicitation respondida y con una cancelada, y con dos consultas simultáneas que preguntaban a la vez.
+
+**Código y despliegue.** El cliente está en la carpeta nueva `Stack/cliente-mcp-chat/` (`app/app.py`, `app/index.html` y su `docker-compose.yml`). Es un compose aparte, no forma parte del Stack base: se une a la red `sensorhub_network`, así que primero se levantan el Stack y el MCP. Después se completa el `.env` (URL y modelo de vLLM y token del MCP), se ejecuta `docker compose up -d --build` y la página queda en `http://localhost:8080`.
+
+El detalle (cada cambio respecto de la guía, cómo funciona la elicitation y un ejemplo completo paso a paso) está en la página [[08. Cliente MCP con chat|08-Agente-Local-y-Flujo-de-una-Consulta]].

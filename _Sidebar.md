@@ -8,6 +8,7 @@
 * [[05. Servidor MCP y LLM|05-Servidor-MCP-y-LLM]]
 * [[06. Diseño de Tools MCP por Dispositivo|06-Diseno-de-Tools-MCP-por-Dispositivo]]
 * [[07. Firmwares y Dispositivos ESP32|07-Firmwares-y-Dispositivos-ESP32]]
+* [[08. Cliente MCP con chat|08-Agente-Local-y-Flujo-de-una-Consulta]]
 * [[Anexo. Bitácora|Bitacora]]
 
 ---
