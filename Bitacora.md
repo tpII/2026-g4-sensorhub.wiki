@@ -138,3 +138,5 @@ Resultado: el cliente funciona de punta a punta. Lo probamos con consultas sin t
 **Código y despliegue.** El cliente está en la carpeta nueva `Stack/cliente-mcp-chat/` (`app/app.py`, `app/index.html` y su `docker-compose.yml`). Es un compose aparte, no forma parte del Stack base: se une a la red `sensorhub_network`, así que primero se levantan el Stack y el MCP. Después se completa el `.env` (URL y modelo de vLLM y token del MCP), se ejecuta `docker compose up -d --build` y la página queda en `http://localhost:8080`.
 
 El detalle (cada cambio respecto de la guía, cómo funciona la elicitation y un ejemplo completo paso a paso) está en la página [[08. Cliente MCP con chat|08-Agente-Local-y-Flujo-de-una-Consulta]].
+
+**Script de medición de latencia.** Incorporamos al repositorio el script `MCP/medir_latencia.py`, utilizado para relevar las mediciones de latencia presentadas en el informe de avance 2. Permite ejecutar llamadas repetidas a las distintas tools del servidor MCP contra el endpoint indicado (local o expuesto) y reporta los tiempos mínimo, máximo y promedio en milisegundos.
