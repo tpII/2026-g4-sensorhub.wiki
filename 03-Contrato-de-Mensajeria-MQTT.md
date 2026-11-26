@@ -24,7 +24,7 @@ sensorhub/<device_type>/<device_id>/<canal>
 
 ### Conexión al broker
 
-Todo cliente se autentica con usuario y contraseña al conectarse. Hay un usuario por rol: `esp`, compartido por todos los dispositivos, y `mcp`, para el servidor MCP. Un cliente sin credenciales es rechazado. El detalle está en [[04. Infraestructura y Pipeline|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.1.
+Todo cliente se autentica con usuario y contraseña al conectarse. Hay un usuario por rol: `esp`, compartido por todos los dispositivos, y `mcp`, para el servidor MCP. Un cliente sin credenciales es rechazado. Además, cada usuario solo publica en los canales de su rol: `esp` en `telemetry` y `status`, y `mcp` en `command`. El detalle está en [[04. Infraestructura y Pipeline|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], secciones 2.1 y 2.2.
 
 ---
 

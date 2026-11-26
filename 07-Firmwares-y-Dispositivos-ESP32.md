@@ -133,7 +133,7 @@ cp main/secrets.h.example main/secrets.h   # y completar la contraseña MQTT
 
 El SSID y la contraseña del WiFi ya no se compilan: se cargan en cada equipo por Bluetooth con el provisioning (sección 11) y los guarda el driver WiFi en NVS. Así un mismo binario sirve para cualquier red.
 
-El usuario MQTT (`CONFIG_MQTT_USERNAME`, `"esp"`) no es secreto y queda en `app_config.h`. Usuario y contraseña son los mismos para todos los dispositivos (ver [[04. Infraestructura y Pipeline|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.1).
+El usuario MQTT (`CONFIG_MQTT_USERNAME`, `"esp"`) no es secreto y queda en `app_config.h`. Usuario y contraseña son los mismos para todos los dispositivos (por simplicidad de los fines demostrativos del proyecto, en produccion cada esp podria tener su contraseña), y el broker solo le permite a ese usuario publicar en `telemetry` y `status` (ver [[04. Infraestructura y Pipeline|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], secciones 2.1 y 2.2).
 
 **Opciones de Kconfig (`sdkconfig.defaults`).** El proyecto fija solo las opciones que difieren del default de ESP-IDF. Las dos primeras surgen de usar MQTTS, que suma TLS y el bundle de CAs al binario; el resto, del provisioning por BLE (sección 11). La columna *Referencia* indica de dónde sale cada valor: la documentación de ESP-IDF, el ejemplo oficial de provisioning o, cuando no hay una recomendación oficial, una decisión del proyecto. La descripción de cada opción está en la [referencia de Kconfig](https://docs.espressif.com/projects/esp-idf/en/v5.5.6/esp32c3/api-reference/kconfig-reference.html).
 

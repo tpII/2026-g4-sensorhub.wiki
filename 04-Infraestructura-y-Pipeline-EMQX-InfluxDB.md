@@ -21,11 +21,11 @@ Hemos adoptado una decisión de diseño deliberada respecto a la persistencia:
 
 Para mantener los repositorios de código libres de credenciales sensibles (meramente una buena practica, no obligatorio para los fines experimentales del proyecto) y a la vez permitir un aprovisionamiento 100% automatizado de EMQX al levantar el entorno, se implamentara un esquema de plantillas:
 
-> ⚠️ "Cero-secretos" se refiere al mecanismo (nada se hardcodea en las plantillas versionadas, todo llega por variable de entorno), no a que no haya valores por defecto visibles. `.env.example`, el `README.md` del Stack y el `docker-compose.yml` publican a propósito un token y credenciales de ejemplo para que el entorno de desarrollo levante sin pasos manuales; son valores de desarrollo, no secretos de producción. La excepción son las contraseñas de los clientes MQTT (sección 2.1): esas no tienen valor por defecto.
+> ⚠️ "Cero-secretos" se refiere al mecanismo (nada se hardcodea en las plantillas versionadas, todo llega por variable de entorno), no a que no haya valores por defecto visibles. `.env.example`, el `README.md` del Stack y el `docker-compose.yml` publican a propósito un token y credenciales de ejemplo para que el entorno de desarrollo levante sin pasos manuales; son valores de desarrollo, no secretos de producción. La excepción son las contraseñas de los clientes MQTT (sección 2.1) y la del usuario de solo lectura de InfluxDB (sección 2.3): esas no tienen valor por defecto.
 
-1. **Variables de Entorno (`.env`)**: Define variables como `INFLUXDB_ADMIN_TOKEN`, `INFLUXDB_ORG`, `INFLUXDB_BUCKET`, las credenciales del dashboard de EMQX (`EMQX_DASHBOARD__DEFAULT_USERNAME` / `PASSWORD`) y las de los clientes MQTT (`MQTT_ESP_*` y `MQTT_MCP_*`). Este archivo se excluye de Git (`.gitignore`).
+1. **Variables de Entorno (`.env`)**: Define variables como `INFLUXDB_ADMIN_TOKEN`, `INFLUXDB_ORG`, `INFLUXDB_BUCKET`, las credenciales del dashboard de EMQX (`EMQX_DASHBOARD__DEFAULT_USERNAME` / `PASSWORD`) y las de los clientes MQTT (`MQTT_ESP_*` y `MQTT_MCP_*`) y las del usuario de solo lectura de InfluxDB (`INFLUXDB_READER_*`, sección 2.3). Este archivo se excluye de Git (`.gitignore`).
 2. **Plantilla de Configuración (`emqx.conf.template`)**: Contiene la definición declarativa de EMQX 5, incluyendo el conector HTTP hacia InfluxDB y la autenticación de clientes.
-3. **Script de Bootstrap (`docker-entrypoint.sh`)**: Antes de iniciar el servicio de EMQX, sustituye las variables de entorno de la plantilla y deposita el archivo consolidado `emqx.conf` en la ruta de ejecución del broker. También genera el archivo con los usuarios MQTT (sección 2.1).
+3. **Script de Bootstrap (`docker-entrypoint.sh`)**: Antes de iniciar el servicio de EMQX, sustituye las variables de entorno de la plantilla y deposita el archivo consolidado `emqx.conf` en la ruta de ejecución del broker. También genera el archivo con los usuarios MQTT (sección 2.1) y la ACL `acl.conf` a partir de `acl.conf.template` (sección 2.2).
 
 ### 2.1. Autenticación de clientes MQTT
 
@@ -44,7 +44,23 @@ Hay dos usuarios fijos, uno por rol:
 
 **Cambio de contraseña.** Como el broker es efímero (sección 1), la base de usuarios no persiste: cada vez que el contenedor se recrea vuelve a cargarse desde `.env`. Para cambiar una contraseña alcanza con editarla en `Stack/.env`, ejecutar `docker compose up -d` (Compose recrea el contenedor al cambiar una variable) y actualizarla en los clientes.
 
-**Limitación actual: sin permisos por tópico.** La autorización sigue abierta (`no_match = allow`), así que los dos usuarios pueden publicar y suscribirse a cualquier tópico. Con la contraseña de los ESP también se pueden mandar comandos a los switches. El paso siguiente es una ACL por usuario: que `esp` solo publique en `telemetry` y `status` y se suscriba a `command`, y que solo `mcp` publique en `command`.
+### 2.2. Autorización por tópico (ACL)
+
+Cada usuario solo puede publicar en los tópicos de su rol. Las reglas están en `broker/templates/acl.conf.template` (fuente `file` de EMQX); el entrypoint reemplaza los nombres de usuario de `.env` y genera `acl.conf` en cada arranque:
+
+| Usuario | Puede publicar en | Puede suscribirse a |
+| :--- | :--- | :--- |
+| `esp` | `sensorhub/+/+/telemetry` y `sensorhub/+/+/status` (incluye el LWT) | cualquier tópico |
+| `mcp` | `sensorhub/+/+/command` | cualquier tópico |
+
+Todo lo demás se rechaza (`no_match = deny`). Así, con la contraseña de los ESP no se pueden mandar comandos a los switches, y con la del MCP no se puede falsificar telemetría ni disponibilidad. Una publicación rechazada se descarta sin desconectar al cliente (`deny_action = ignore`).
+
+### 2.3. Usuarios de InfluxDB
+
+- **Admin:** el arranque en frío (`DOCKER_INFLUXDB_INIT_*`) crea el usuario `admin`, la org, el bucket y el token de administrador `INFLUXDB_ADMIN_TOKEN`. Ese token es el que usa el motor de reglas de EMQX para escribir (sección 3).
+- **Solo lectura para el MCP:** en el mismo arranque en frío, el script `Stack/influxdb/init/01-usuario-lectura.sh` (montado en `/docker-entrypoint-initdb.d`) crea `INFLUXDB_READER_USERNAME` (`mcp_reader`) como *miembro* de la org, no *owner*. Un miembro puede consultar, pero InfluxDB le rechaza escribir, borrar y crear buckets o tokens, y no le muestra los tokens existentes. El MCP se autentica con este usuario y contraseña (ver [[05. Servidor MCP y LLM|05-Servidor-MCP-y-LLM]], sección 3.4). Se usa usuario y contraseña, y no un token de solo lectura, porque InfluxDB no permite fijar el valor de un token: lo genera al azar, y no habría forma de dejarlo configurado de antemano en el `.env` del MCP.
+
+Los scripts de `/docker-entrypoint-initdb.d` corren solo si el volumen está vacío. Sobre un volumen ya inicializado, el usuario se crea a mano con `docker exec sensorhub_influxdb /docker-entrypoint-initdb.d/01-usuario-lectura.sh`.
 
 ---
 

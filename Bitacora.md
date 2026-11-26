@@ -140,3 +140,7 @@ Resultado: el cliente funciona de punta a punta. Lo probamos con consultas sin t
 El detalle (cada cambio respecto de la guía, cómo funciona la elicitation y un ejemplo completo paso a paso) está en la página [[08. Cliente MCP con chat|08-Agente-Local-y-Flujo-de-una-Consulta]].
 
 **Script de medición de latencia.** Incorporamos al repositorio el script `MCP/medir_latencia.py`, utilizado para relevar las mediciones de latencia presentadas en el informe de avance 2. Permite ejecutar llamadas repetidas a las distintas tools del servidor MCP contra el endpoint indicado (local o expuesto) y reporta los tiempos mínimo, máximo y promedio en milisegundos.
+
+**Permisos por tópico en el broker.** Sumamos una ACL a EMQX: `esp` solo puede publicar en `telemetry` y `status`, `mcp` solo en `command`, y los dos pueden suscribirse a cualquier tópico. Todo lo demás se rechaza. Con esto, la contraseña de los ESP ya no alcanza para mandar comandos a los switches. Detalle en la página [[04. Infraestructura y Pipeline|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.2.
+
+**Usuario de solo lectura en InfluxDB.** El MCP consultaba con el token de administrador. Ahora, en el arranque en frío, se crea también el usuario `mcp_reader`, de solo lectura, y el MCP se autentica con él. Detalle en la página [[04. Infraestructura y Pipeline|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.3.
