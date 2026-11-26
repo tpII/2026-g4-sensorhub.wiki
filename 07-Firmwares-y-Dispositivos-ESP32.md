@@ -90,7 +90,7 @@ Firmware/sensorHub/
 | `button_mgr.c` | Botón de reset de credenciales. | `button_mgr_init()`, `button_mgr_is_held()`, `button_isr()` y `button_task()` (privadas). |
 | `time_mgr.c` | Hora real por SNTP. | `time_mgr_init()`, `time_mgr_is_synced()`, `time_mgr_now_ms()`. |
 | `led_mgr.h` / `led_mgr.c` | LED de estado. El `.h` define los modos (`led_mode_t`) y sus tiempos (`CONFIG_LED_*`). | `led_mgr_init()`, `led_mgr_set_mode()`, `led_mgr_set_override()`, `led_mgr_clear_override()`, `led_mgr_notify_activity()`, `led_task()` (privada). |
-| `mqtt_mgr.c` | Cliente MQTT y presencia (LWT). | `mqtt_mgr_init()`, `mqtt_mgr_wait_connected()`, `mqtt_mgr_publish_with_flags()`, `mqtt_mgr_subscribe()`, `mqtt_mgr_set_on_message_callback()`, `mqtt_event_handler()` (privado). |
+| `mqtt_mgr.c` | Cliente MQTT y presencia (LWT). | `mqtt_mgr_init()`, `mqtt_mgr_wait_connected()`, `mqtt_mgr_publish_with_flags()`, `mqtt_mgr_subscribe()`, `mqtt_mgr_set_on_message_callback()`, `mqtt_mgr_set_on_connect_callback()`, `mqtt_event_handler()` (privado). |
 | `sensor_service.c` | Despacha al device correcto. | `sensor_service_start()`. |
 | `devices/*.h` | Configuración de hardware y MQTT de cada device. | Pines por `TARGET` (`CONFIG_DHT_PIN`, `CONFIG_PIR_PIN`, `CONFIG_SWITCH_PIN`), niveles activos, intervalo de muestreo, QoS y retain de sus canales (`CONFIG_<DEVICE>_TELEMETRY_QOS/RETAIN`, `CONFIG_SWITCH_COMMAND_QOS`). |
 | `devices/*.c` | Lógica de cada device. | `dht_device_start()`, `pir_device_start()`, `switch_device_start()` y sus tareas o callbacks. |
@@ -320,8 +320,9 @@ Definida en `mqtt_mgr.c`. Recibe como `client_id` el `device_id`, así cada nodo
 - **`MQTT_EVENT_CONNECTED`**:
   1. Marca `is_connected = true`.
   2. Publica `{"online":true,"ts":<epoch_ms>}` en el tópico `status`, con QoS 1 y retain, que reemplaza al LWT retenido de una caída anterior. El `ts` se omite si el reloj todavía no está sincronizado (ver 5.3).
-  3. Si hay un tópico guardado en `s_subscribed_topic`, se vuelve a suscribir. Esto es lo que hace que el switch recupere su suscripción tras una reconexión.
-  4. Setea `MQTT_CONNECTED_BIT`.
+  3. Si hay un callback de conexión registrado con `mqtt_mgr_set_on_connect_callback()`, lo invoca (el switch lo usa para republicar su estado actual retenido tras una reconexión o reinicio del broker).
+  4. Si hay un tópico guardado en `s_subscribed_topic`, se vuelve a suscribir. Esto es lo que hace que el switch recupere su suscripción tras una reconexión.
+  5. Setea `MQTT_CONNECTED_BIT`.
 - **`MQTT_EVENT_DISCONNECTED`**: `is_connected = false` y limpia el bit. `esp-mqtt` reintenta solo.
 - **`MQTT_EVENT_DATA`**: llegó un mensaje en un tópico suscrito. Se reenvía al callback registrado con `mqtt_mgr_set_on_message_callback()` (`s_msg_callback`).
 - **`MQTT_EVENT_ERROR`**: se registra en el log el tipo de error.
@@ -343,6 +344,7 @@ Definida en `mqtt_mgr.c`. Recibe como `client_id` el `device_id`, así cada nodo
 | `mqtt_mgr_publish_with_flags(topic, data, qos, retain)` | Publica con QoS y retain explícitos. Devuelve `ESP_ERR_INVALID_STATE` si no hay conexión. No hay una variante con valores por defecto: cada device pasa los suyos, definidos en su header según el catálogo de la página 03 (Contrato de Mensajería MQTT). |
 | `mqtt_mgr_subscribe(topic, qos)` | Guarda el tópico para re-suscribir en cada reconexión y, si hay conexión, se suscribe. |
 | `mqtt_mgr_set_on_message_callback(cb)` | Registra la función que recibe los mensajes entrantes. Su tipo es `mqtt_msg_callback_t`: `void (*)(const char *topic, int topic_len, const char *data, int data_len)`. |
+| `mqtt_mgr_set_on_connect_callback(cb)` | Registra la función invocada en cada `MQTT_EVENT_CONNECTED` (útil para que el actuador republique su estado actual al reconectarse). Su tipo es `mqtt_connect_callback_t`: `void (*)(void)`. |
 | `mqtt_mgr_is_connected()` | Devuelve el estado de conexión. |
 
 Por debajo, todas usan:
@@ -487,7 +489,7 @@ La ISR hace lo mínimo indispensable porque se ejecuta interrumpiendo cualquier 
 - **Patrón**: receptivo a comandos. Escucha el tópico `command` y confirma el estado aplicado en `telemetry`.
 - **Comando**: `{"state":"on"}` o `{"state":"off"}`, en minúsculas. Cualquier otro valor de `state` se rechaza; los campos adicionales (como el `ts` que incluye el MCP) se ignoran.
 - **Feedback**: `{"state":"on"|"off","ts":...}` (`ts` solo si la hora está sincronizada, ver 5.3) con QoS 1 y **retain** (`CONFIG_SWITCH_TELEMETRY_QOS` / `CONFIG_SWITCH_TELEMETRY_RETAIN`), para que cualquier cliente que se conecte después conozca el estado actual sin esperar un cambio.
-- **Limitación actual:** el switch arranca con la salida en nivel inactivo (apagado) y **no publica su estado al conectarse**, solo al recibir un comando. Si la placa se reinicia con la carga encendida, el mensaje retenido del broker sigue diciendo `on` aunque la salida esté apagada, hasta el próximo comando. Pendiente: publicar el estado inicial en `telemetry` al conectar.
+- **Estado inicial y reconexión**: al arrancar fija la salida en nivel inactivo (`off`) y publica inmediatamente `{"state":"off","ts":...}` retenido en `telemetry` antes de suscribirse a `command`, para que el broker e InfluxDB reflejen el estado real tras un reinicio. Además mantiene el estado lógico en memoria (`s_current_state`) y registra un callback de conexión en `mqtt_mgr` (`on_mqtt_connected`) para republicar el estado actual ante reconexiones o reinicios del broker.
 - **Suscripción a comandos**: QoS 1 (`CONFIG_SWITCH_COMMAND_QOS`). Todas estas constantes están en `switch_device.h`.
 - **Idempotencia**: aplicar `on` dos veces deja el mismo estado y repite el mismo feedback, por lo que los duplicados de QoS 1 no causan problemas.
 
@@ -498,17 +500,18 @@ A diferencia del DHT y el PIR, **no crea una tarea propia**: reacciona a mensaje
 1. Configura el pin:
    - `gpio_reset_pin()` limpia cualquier configuración previa (pulls, función alternativa).
    - `gpio_set_direction(pin, GPIO_MODE_OUTPUT)` lo deja como salida *push-pull*: el ESP32 fija activamente el nivel.
-   - `gpio_set_level(pin, !CONFIG_SWITCH_ACTIVE_LEVEL)` lo arranca en el nivel inactivo, es decir, apagado.
-2. Registra `on_switch_command` con `mqtt_mgr_set_on_message_callback()`.
-3. Se suscribe al tópico `command` con `mqtt_mgr_subscribe(cmd_topic, 1)`. El tópico queda guardado y se vuelve a suscribir solo en cada reconexión.
+   - `gpio_set_level(pin, !CONFIG_SWITCH_ACTIVE_LEVEL)` lo arranca en el nivel inactivo, es decir, apagado (`s_current_state = false`).
+2. Publica el estado inicial (`"off"`) en `telemetry` con `publish_switch_state(false)` (QoS 1 y retain) antes de suscribirse a `command`.
+3. Registra `on_switch_command` con `mqtt_mgr_set_on_message_callback()` y `on_mqtt_connected` con `mqtt_mgr_set_on_connect_callback()`.
+4. Se suscribe al tópico `command` con `mqtt_mgr_subscribe(cmd_topic, 1)`. El tópico queda guardado y se vuelve a suscribir solo en cada reconexión.
 
 **`on_switch_command(topic, topic_len, data, data_len)`**, que se ejecuta en la tarea de `esp-mqtt` cada vez que llega un mensaje:
 
 1. Copia `topic` y `data` a buffers locales terminados en `\0`, porque `esp-mqtt` los entrega como bytes con longitud, sin terminador.
 2. Descarta el mensaje si el tópico no es exactamente el de comandos del dispositivo.
 3. Parsea el JSON y valida que `state` exista, sea string y valga `"on"` u `"off"`.
-4. Traduce el estado lógico al nivel físico según `CONFIG_SWITCH_ACTIVE_LEVEL` y lo aplica con `gpio_set_level()`. En el ESP32-C3 SuperMini, el LED integrado del GPIO 8 enciende con 0 (*active-low*).
-5. Publica el feedback y libera los objetos cJSON.
+4. Traduce el estado lógico al nivel físico según `CONFIG_SWITCH_ACTIVE_LEVEL`, lo aplica con `gpio_set_level()` y actualiza `s_current_state`. En el ESP32-C3 SuperMini, el LED integrado del GPIO 8 enciende con 0 (*active-low*).
+5. Publica el feedback mediante `publish_switch_state()` y libera el JSON del comando.
 
 > **`gpio_set_level(gpio_num_t gpio_num, uint32_t level)`**: fija el nivel de un pin de salida (0 o 1).
 >
@@ -570,6 +573,7 @@ esp_mqtt_client_start()
        ▼
 MQTT_EVENT_CONNECTED
   ├─► publica {"online":true} en .../status (QoS 1, retain)
+  ├─► invoca callback on_connect si hay uno registrado (switch republica su estado actual)
   └─► re-suscribe a .../command si hay un tópico registrado (switch)
        │
        ▼

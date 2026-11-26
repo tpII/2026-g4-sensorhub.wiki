@@ -45,7 +45,7 @@ Todo cliente se autentica con usuario y contraseña al conectarse. Hay un usuari
 | | `telemetry` | ESP ➔ Broker | 1 | ❌ | Zona despejada / Reposo | `{"motion": false, "ts": 1718000000000}` |
 | **`switch`** | `command` | MCP ➔ ESP | 1 | ❌ | Orden: Encender | `{"state": "on", "ts": 1718000000000}` |
 | | `command` | MCP ➔ ESP | 1 | ❌ | Orden: Apagar | `{"state": "off", "ts": 1718000000000}` |
-| | `telemetry` | ESP ➔ Broker | 1 | ✅ | Confirmación física de estado | `{"state": "on", "ts": 1718000000000}` o `{"state": "off", "ts": 1718000000000}` |
+| | `telemetry` | ESP ➔ Broker | 1 | ✅ | Estado inicial (`off`) al arrancar, reconexión y confirmación de estado | `{"state": "on", "ts": 1718000000000}` o `{"state": "off", "ts": 1718000000000}` |
 | **`*` (todos)** | `status` | ESP/EMQX ➔ Red | 1 | ✅ | Presencia online (ESP) | `{"online": true, "ts": 1718000000000}` |
 | **`*` (todos)** | `status` | EMQX ➔ Red | 1 | ✅ | Caída abrupta — Last Will (sin `ts`, ver regla 4 de la sección 2) | `{"online": false}` |
 
@@ -137,7 +137,7 @@ Los comandos al switch son **idempotentes por naturaleza**: ejecutar `{"state": 
 
 El switch debe tener **Retain en su canal de telemetría** (`switch/telemetry`): el último estado confirmado por hardware queda disponible para cualquier cliente que se suscriba, lo cual es deseable para que el servidor MCP pueda conocer el estado actual sin esperar una nueva emisión.
 
-> **Limitación actual del firmware:** el switch arranca apagado y no publica su estado al conectarse, solo al recibir un comando. Si la placa se reinicia con la carga encendida, el mensaje retenido puede decir `on` mientras la salida física está apagada, hasta el próximo comando. Queda pendiente que el firmware publique su estado inicial al conectar.
+> **Estado inicial al arrancar y reconexión:** al iniciar, el switch fija la salida en nivel inactivo (`off`) y publica inmediatamente `{"state": "off", "ts": ...}` con `retain=true` en `telemetry` antes de suscribirse a `command`. De este modo, si la placa se reinicia estando encendida, el mensaje retenido en el broker y el registro en InfluxDB pasan a reflejar el estado real (`off`) sin esperar un nuevo comando. Además, si el nodo se reconecta tras una caída o reinicio del broker, republica su estado lógico actual (`on` u `off`).
 
 | Escenario | Resultado |
 |:---|:--- |
