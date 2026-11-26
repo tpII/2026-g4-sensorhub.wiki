@@ -139,4 +139,13 @@ Resultado: el cliente funciona de punta a punta. Lo probamos con consultas sin t
 
 El detalle (cada cambio respecto de la guía, cómo funciona la elicitation y un ejemplo completo paso a paso) está en la página [[08. Cliente MCP con chat|08-Agente-Local-y-Flujo-de-una-Consulta]].
 
+**Tools de conexión y disponibilidad de dispositivos.** La página 06 proponía desde el principio una tool para el canal `status`, que había quedado sin implementar. La sumamos, pero separada en dos según la forma de la respuesta y la fuente de la que lee, siguiendo el criterio de la sección 1.2: `is_device_online` responde si un dispositivo está conectado en este momento, y `get_device_availability` responde si estuvo conectado durante un período pasado, listando los intervalos en que no lo estuvo.
+
+- **La del estado actual no consulta InfluxDB.** El canal `status` tiene `retain=true`, así que el broker entrega el último mensaje de presencia apenas uno se suscribe: es la vía más barata y no hace falta la base de datos. El payload `{"online":true}` trae `ts` y permite informar desde cuándo está conectado; el Last Will no lo lleva por contrato, así que esa rama responde sin hora.
+- **La del rango sí la consulta.** Un único valor retenido no puede decir qué pasó entre dos momentos: esa tool consulta la serie `device_status.online` en InfluxDB y reutiliza `availability_gaps`, la misma función que ya usaban las tools del PIR para calcular sus intervalos fuera de línea.
+- **Reutilización.** `offline_lines` se movió de `tools/pir.py` a `tools/status.py`, porque no tenía nada de específico del PIR. Las tools del PIR la siguen usando para avisar en qué intervalos no puede asegurarse su respuesta, y la tool de rango la usa como respuesta en sí misma.
+- **Transversales a los tipos de dispositivo.** Son las únicas dos tools del catálogo que no son específicas de un tipo: `status` es un canal común a los tres, así que `validate_device_id` acepta cualquiera y el registro de dispositivos devuelve la fila completa, necesaria para armar el tópico MQTT.
+
+Detalle en la página [[06. Diseño de Tools MCP por Dispositivo|06-Diseno-de-Tools-MCP-por-Dispositivo]], sección 3.4.
+
 **Script de medición de latencia.** Incorporamos al repositorio el script `MCP/medir_latencia.py`, utilizado para relevar las mediciones de latencia presentadas en el informe de avance 2. Permite ejecutar llamadas repetidas a las distintas tools del servidor MCP contra el endpoint indicado (local o expuesto) y reporta los tiempos mínimo, máximo y promedio en milisegundos.

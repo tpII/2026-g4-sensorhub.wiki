@@ -1,6 +1,6 @@
 # 06. Diseño de Tools MCP por Dispositivo
 
-> **Estado:** esta página nació como propuesta de diseño para orientar el desarrollo del servidor MCP. Hoy están implementadas `resolve_device_id` (sección 2), las tres tools de DHT (sección 3.1), las tres tools de PIR (sección 3.2), las cuatro tools de Switch (sección 3.3) y el Resource de tipos de dispositivo (sección 2.2); el canal transversal de disponibilidad `status` (sección 3.4) sigue siendo una potencial tool, aunque las tools de PIR ya consultan su historial en InfluxDB y por tanto puede no resultar necesaria (ver la nota de disponibilidad en la sección 3.2). Cómo se implementan con los mecanismos del estándar MCP (esquemas, anotaciones, `isError`, elicitation) está en [[05. Servidor MCP y LLM|05-Servidor-MCP-y-LLM]], sección 3.
+> **Estado:** esta página nació como propuesta de diseño para orientar el desarrollo del servidor MCP. Hoy están implementadas `resolve_device_id` (sección 2), las tres tools de DHT (sección 3.1), las tres tools de PIR (sección 3.2), las cuatro tools de Switch (sección 3.3), el Resource de tipos de dispositivo (sección 2.2) y las dos tools del canal transversal `status` (sección 3.4). Cómo se implementan con los mecanismos del estándar MCP (esquemas, anotaciones, `isError`, elicitation) está en [[05. Servidor MCP y LLM|05-Servidor-MCP-y-LLM]], sección 3.
 
 Antes de listar tools concretas, conviene fijar dos criterios de diseño que van a repetirse en todo el catálogo: cuándo conviene una tool específica por dispositivo en vez de una genérica, y cuándo conviene separar tools por la forma de la respuesta en vez de por el tipo de dato.
 
@@ -140,7 +140,8 @@ Para cada dispositivo: qué preguntas en lenguaje natural podría hacer un usuar
 
 | Pregunta en lenguaje natural | Tool propuesta | Fuente / estrategia | Nota |
 |:---|:---|:---|:---|
-| "¿Está disponible el sensor de la cocina?" / "¿hace cuánto no responde?" | `get_device_availability(device_type, device_id)` | MQTT (`retain=true`) primero. La mitad "online" trae `ts` real; la mitad "offline" (Last Will) no, así que para esa rama corresponde usar la hora de recepción del mensaje en el propio servidor MCP, no un campo del payload — ver 03, sección 6, subsección Status | Es la única tool de este catálogo pensada más para ser **consultada por las otras tools que por el usuario directamente** |
+| "¿Está conectado el sensor de la cocina?" | `is_device_online(device_id)` | MQTT. `status` tiene `retain=true` (ver 03, sección 6), así que el broker entrega el último mensaje en el acto y no hace falta tocar InfluxDB | **Implementada** en `tools/status.py`. El `{"online":true}` trae `ts` y se informa desde cuándo; el Last Will no lo lleva (03, sección 2), así que la rama "offline" responde sin hora |
+| "¿Estuvo andando el sensor entre las 3 y las 6?" | `get_device_availability(device_id, start, end)` | InfluxDB, serie `device_status.online`. Un único valor retenido no puede responder esto: hace falta la serie del rango | **Implementada** en `tools/status.py`. Reutiliza `availability_gaps` y devuelve los intervalos fuera de línea, o confirma que estuvo conectado todo el período |
 | (ninguna pregunta directa — es un chequeo interno) | — | `get_device_availability` llamada *dentro* de las demás tools antes de responder | Esto es lo que ya anticipaba la sección 5 de 03: que el MCP pueda responder *"la temperatura de casa no está disponible desde hace 4 horas"* en vez de devolver un dato viejo sin avisar — para que eso funcione, cada tool de lectura (DHT, PIR, switch) debería consultar disponibilidad antes de formular su respuesta final, no solo cuando el usuario pregunta por disponibilidad explícitamente |
 
 ---
@@ -157,4 +158,6 @@ Este catálogo es un punto de partida, no una lista cerrada. Cosas a decidir ant
 Ya resuelto en la implementación:
 
 - **Algoritmo y umbral de `resolve_device_id`:** normalización de la descripción en el servidor, `difflib`, umbral de 0,7 y hasta 4 candidatos para que el usuario elija si hay más de uno (sección 2.4).
+- **Tools del canal `status`:** dos, separadas por la forma de la respuesta (sección 1.2) y por la fuente de la que leen (05, sección 4): `is_device_online` lee el mensaje retenido del broker, `get_device_availability` consulta la serie de InfluxDB. Ninguna es específica de un tipo de dispositivo, así que `validate_device_id` acepta acá cualquier tipo.
+- **Dónde vive la lógica de intervalos:** `offline_lines` se movió de `tools/pir.py` a `tools/status.py`, porque no tiene nada de específico del PIR: las tools de PIR la usan para avisar en qué intervalos no puede asegurarse su respuesta, y `get_device_availability` la usa como respuesta en sí misma.
 - **Antigüedad aceptable para DHT:** `get_current_climate` advierte que el dato puede no ser actual si el `ts` del mensaje retenido supera los 30 s (`MQTT_STALE_AFTER_SECONDS`), y `get_climate_at` busca lecturas en los 60 s previos al instante pedido (`CLIMATE_AT_WINDOW_SECONDS`).
