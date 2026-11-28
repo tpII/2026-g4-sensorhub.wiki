@@ -161,3 +161,5 @@ Detalle en la página [[06. Diseño de Tools MCP por Dispositivo|06-Diseno-de-To
 - **Simulador alineado.** `simulador_switch.py` replica el mismo comportamiento: publica `off` al arrancar y su estado actual en cada reconexión. Se quitó del README de los simuladores la aclaración de que el switch no publicaba su estado al arrancar.
 
 Detalle en la página [[07. Firmwares y Dispositivos ESP32|07-Firmwares-y-Dispositivos-ESP32]] y en la tabla de tópicos de la página [[03. Contrato de Mensajería MQTT|03-Contrato-de-Mensajeria-MQTT]].
+
+**Se agrego retain en emqx** lo que simplifica algunos analisis tomados respecto al retain, se editaron algunas secciones puntuales de la pagina 03 de la wiki. Ademas se corrigio un error de analisis donde se dio a entender que un reinicio del broker re-publicaba los topicos en el motor de reglas, y esto no era asi (fue un error de analisis inicial de la investigacion de EQMX que se arrastro pasandose por alto hasta ahora), lo cual simplifico tambien varias consideraciones tomadas alrededor de esto, el cambio en el funcionamiento del sistema sigue siendo el mismo y tampoco se afecto el codigo
