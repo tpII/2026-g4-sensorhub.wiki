@@ -153,3 +153,11 @@ Detalle en la página [[06. Diseño de Tools MCP por Dispositivo|06-Diseno-de-To
 **Permisos por tópico en el broker.** Sumamos una ACL a EMQX: `esp` solo puede publicar en `telemetry` y `status`, `mcp` solo en `command`, y los dos pueden suscribirse a cualquier tópico. Todo lo demás se rechaza. Con esto, la contraseña de los ESP ya no alcanza para mandar comandos a los switches. Detalle en la página [[04. Infraestructura y Pipeline|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.2.
 
 **Usuario de solo lectura en InfluxDB.** El MCP consultaba con el token de administrador. Ahora, en el arranque en frío, se crea también el usuario `mcp_reader`, de solo lectura, y el MCP se autentica con él. Detalle en la página [[04. Infraestructura y Pipeline|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.3.
+
+**Estado inicial del switch al arrancar y al reconectar.** Resolvimos la limitación que había quedado anotada en las páginas 03 y 07: el switch arrancaba apagado pero no publicaba su estado hasta recibir el primer comando, así que si la placa se reiniciaba con la carga encendida, el mensaje retenido del broker (y lo que leía `get_switch_state`) seguía diciendo `on` aunque la salida estuviera apagada. Cambios principales:
+
+- **Publicación inicial.** Al iniciar, el firmware fija la salida en nivel inactivo y publica `{"state":"off","ts":...}` retenido en `telemetry` antes de suscribirse a `command`, así el broker e InfluxDB reflejan el estado real sin esperar un comando.
+- **Republicación tras reconectar.** El switch guarda su estado lógico en memoria (`s_current_state`) y `mqtt_mgr` suma `mqtt_mgr_set_on_connect_callback()`, que se invoca en cada conexión al broker. El switch lo usa para volver a publicar su estado actual si se cayó la conexión o se reinició EMQX.
+- **Simulador alineado.** `simulador_switch.py` replica el mismo comportamiento: publica `off` al arrancar y su estado actual en cada reconexión. Se quitó del README de los simuladores la aclaración de que el switch no publicaba su estado al arrancar.
+
+Detalle en la página [[07. Firmwares y Dispositivos ESP32|07-Firmwares-y-Dispositivos-ESP32]] y en la tabla de tópicos de la página [[03. Contrato de Mensajería MQTT|03-Contrato-de-Mensajeria-MQTT]].
