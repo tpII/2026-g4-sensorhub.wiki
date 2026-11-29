@@ -41,4 +41,22 @@ flowchart TD
     C4 -->|"Tópicos MQTT"| C5
 ```
 
+### Diagramas de red del ecosistema con herramientas agregadas para pruebas y testeo del sistema en diferentes entornos
+
+El diagrama anterior muestra las capas; los dos siguientes muestran la red completa en cada forma de desplegar el sistema: cada equipo y contenedor con su dirección o nombre de host, sus puertos y el protocolo de cada conexión. En los dos, los componentes en gris son herramientas **opcionales** de desarrollo y demo.
+
+#### Despliegue solo local
+
+Todo el sistema en una misma red local (en el ejemplo, `192.168.0.0/24`): el stack completo en una PC servidor (`192.168.0.10`), los nodos con su IP de esa red, y la PC con GPU que sirve el modelo (`192.168.0.20`). Los nodos se conectan con MQTT sin TLS a `mqtt://192.168.0.10:1883` y los clientes MCP de la LAN usan `http://192.168.0.10:8000/mcp`. No hay nada publicado en internet: los nodos tienen que estar en la misma red que el broker y el MCP no se puede usar desde modelos cloud. Las IP son de ejemplo.
+
+![Despliegue solo local de SensorHub en la red 192.168.0.0/24: nodos ESP32, PC servidor con EMQX, InfluxDB y servidor MCP, PC con GPU con vLLM y un cliente MCP en la LAN](images/red-sensorhub-local.png)
+
+#### Despliegue con tailnet (exposición a internet)
+
+Los componentes en violeta (Tailscale) son el **requerimiento para exponer a internet el MCP y el broker**: del lado del broker, permiten que los sensores estén en cualquier lugar fuera de la red local del broker (`mqtts://sensorhub.tailf54415.ts.net:10000`); del lado del servidor MCP, permiten consumirlo desde agentes con modelos cloud como Claude, OpenAI o Antigravity (`https://sensorhub.tailf54415.ts.net/mcp`). Cada servicio aparece con su nombre en la tailnet `tailf54415.ts.net`; el cliente de chat y el MCP Inspector siguen solo en `127.0.0.1`, porque no se exponen.
+
+![Despliegue de SensorHub con tailnet: Tailscale Funnel publica el MCP y el broker en sensorhub.tailf54415.ts.net, los nodos se conectan desde cualquier red y los agentes cloud consumen el MCP](images/red-sensorhub-tailnet.png)
+
+Fuentes draw.io: [`drawio/sensorhub-local.drawio.html`](drawio/sensorhub-local.drawio.html) y [`drawio/sensorhub-tailnet.drawio.html`](drawio/sensorhub-tailnet.drawio.html).
+ 
 ---
