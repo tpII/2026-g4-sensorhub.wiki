@@ -90,6 +90,7 @@ La guía construye un chat de consola para un servidor local y el modelo Claude.
 | **Historial** | Conserva la conversación entre consultas. | **Sin memoria**: cada consulta es independiente. |
 | **Cliente de la API del modelo** | `Anthropic` (síncrono). | `AsyncAnthropic` (asíncrono): el servidor web no debe bloquearse mientras espera al modelo. |
 | **Elicitation** | No la usa. | Sí: el servidor puede hacerle una pregunta al usuario (ver 3.3.7). |
+| **Resources** | No los usa: solo lista tools. | Lee los resources del servidor al conectarse y los adjunta al *system prompt* (ver 3.3.4). |
 
 ---
 
@@ -213,6 +214,7 @@ El archivo `client.py` se organiza así, y es la misma estructura que conserva `
 - **Transporte de red con autenticación.** El servidor MCP de SensorHub es remoto y exige un token, así que la conexión *stdio* de la guía pasa a Streamable HTTP con un encabezado `Authorization` (3.3.3).
 - **Modelo servido por vLLM.** Se conserva el SDK de Anthropic, pero asíncrono y apuntando a la Messages API de vLLM; el razonamiento de Qwen3 se controla con `chat_template_kwargs` (3.3.2 y 3.3.5).
 - **Instrucciones del servidor en el *system prompt*.** El *system prompt* deja de ser una constante: antepone las `instructions` que entrega el servidor y agrega la fecha (3.3.4).
+- **Resources del servidor en el *system prompt*.** Además de las tools, el cliente lee los resources del servidor (hoy, `sensorhub://device-types`) y los adjunta al *system prompt* (3.3.4).
 - **Registro de cada mensaje (`trace`).** Cada pedido y respuesta, hacia el modelo y hacia el servidor MCP, se anota para mostrarlo en la página (3.3.6).
 - ***Elicitation*.** El servidor puede hacerle una pregunta al usuario durante una tool, y la página la muestra con un botón por opción (3.3.7).
 - **Chat web sin memoria.** El chat de consola se reemplaza por una página y endpoints de FastAPI, con un cliente y una conversación nuevos por cada consulta (3.3.8).
@@ -340,7 +342,9 @@ Es el cambio más grande. La guía lanza el servidor como un subproceso y se com
 
 **Tools.** `list_tools()` devuelve, por cada tool, su nombre, su descripción y un JSON Schema de sus argumentos (`input_schema`), y opcionalmente anotaciones. Como la Messages API de Anthropic usa esos mismos tres campos, el código de la guía los copia **sin traducción** (con una API de otro formato habría que convertirlos). La guía imprime en consola las tools con `print`; el cliente de SensorHub las agrega al registro.
 
-#### 3.3.4. Las instrucciones del servidor
+**Resources.** Después de las tools, si el servidor declara la capacidad `resources`, el cliente los lista y los lee. Qué hace con ellos se explica en 3.3.4.
+
+#### 3.3.4. Las instrucciones y los resources del servidor
 
 El `server/discover` trae además las **`instructions`**: una guía opcional en lenguaje natural para el modelo. La guía no las usa (su *system prompt* es una constante). El cambio está en el comienzo de `process_query`.
 
@@ -366,13 +370,49 @@ El estándar **no obliga a nada** (dice «can» y «e.g.»): solo ofrece, como *
 - **Servidor propio** (SensorHub): entregarlas en el `system` es razonable, porque el mismo equipo escribe el servidor y el cliente.
 - **Servidores de terceros:** tratarlas como no confiables. Una instrucción como «ignorá las reglas anteriores y…» sería una inyección de instrucciones (*prompt injection*). Conviene delimitarlas y rotularlas, ubicarlas después de las reglas propias, o darles menos autoridad (tabla anterior). Ninguna medida lo elimina del todo, por lo que las acciones con efecto en el mundo real deberían pedir confirmación del usuario (ver 05, sección 3.2, `destructiveHint`).
 
+##### Los resources del servidor
+
+Además de tools, el servidor de SensorHub ofrece un **resource**: `sensorhub://device-types`, un JSON chico y fijo con los tres tipos de dispositivo (`dht`, `pir`, `switch`), qué mide cada uno y qué tools lo consultan (página 06). Sirve para que el modelo asocie el vocabulario del usuario con un tipo («prendé» → `switch`, «¿hay alguien?» → `pir`) y pase ese `device_type` a `resolve_device_id`. Las `instructions` lo mencionan («El resource sensorhub://device-types describe los tipos de dispositivo disponibles»), pero nombrarlo no alcanza: el modelo no tiene cómo leer un resource por su cuenta.
+
+**Qué dice el estándar.** A diferencia de las tools, que las controla el modelo, los resources los controla la aplicación ([Resources](https://modelcontextprotocol.io/specification/2026-07-28/server/resources), *User Interaction Model*):
+
+> *«Los resources en MCP están pensados para ser controlados por la aplicación (application-driven): la aplicación anfitriona decide cómo incorporar el contexto según sus necesidades.»*
+
+Como formas posibles menciona mostrarlos en la interfaz para que el usuario los elija, permitir buscarlos y filtrarlos, o *«implementar la inclusión automática de contexto, basada en heurísticas o en la selección del modelo»*, y aclara que *«el protocolo no impone ningún modelo de interacción»*. La guía conceptual ([Server concepts](https://modelcontextprotocol.io/docs/learn/server-concepts)) agrega que la aplicación *«obtiene los resources y decide cómo procesarlos, … o pasar los datos tal cual al modelo»*.
+
+**Qué hace el cliente [app.py].** La guía oficial no usa resources, y la primera versión del cliente tampoco: solo llamaba a `list_tools()`, así que el modelo nunca veía `device-types` (el diagnóstico está en la [[Bitácora|Bitacora]], semana del 23 al 29 de noviembre). Como la página no tiene una interfaz para elegir resources, el cliente usa la **inclusión automática de contexto por heurística**: al conectarse los lista y los lee todos, y `process_query` los adjunta al `system`, cada uno delimitado con su URI, entre las `instructions` y el *system prompt* propio.
+
+«Inclusión automática de contexto» quiere decir que el cliente pone el contenido del resource en lo que lee el modelo sin que el usuario elija nada. «Por heurística» quiere decir que qué incluir lo decide una regla fija escrita en el cliente, no el modelo; acá la regla es «adjuntar siempre todos los resources de texto». La alternativa que menciona el estándar, «por selección del modelo», se describe más abajo:
+
+```python
+# connect_to_server, después de list_tools()
+if self.client.server_capabilities.resources:
+    response = await self.client.list_resources()
+    for resource in response.resources:
+        result = await self.client.read_resource(resource.uri)
+        text = "\n".join(c.text for c in result.contents if isinstance(c, TextResourceContents))
+        if text:
+            self.resources.append({"uri": resource.uri, "description": resource.description, "text": text})
+    self.trace.append({"type": "mcp_resources", "resources": self.resources})
+
+# process_query: el system queda  instructions + <resource uri="...">…</resource> + system prompt propio
+for resource in reversed(self.resources):
+    system = f'<resource uri="{resource["uri"]}">\n{resource["text"]}\n</resource>\n\n' + system
+```
+
+`list_resources()` y `read_resource()` envían `resources/list` y `resources/read`; los mensajes los arma el **[SDK]**. Solo se adjuntan los contenidos de texto (`TextResourceContents`).
+
+**Alternativa descartada: una tool para leer resources.** La otra variante que admite el estándar es que elija el modelo: el cliente le ofrece una tool propia (por ejemplo, `read_resource(uri)`, con la lista de URIs en su descripción) y la resuelve con `read_resource`. Conviene cuando hay muchos resources o son grandes, porque solo se lee lo que el modelo pide. En SensorHub hay uno solo, chico y estático, y el modelo lo necesita en casi todas las consultas: adjuntarlo siempre es más simple y ahorra un turno con el modelo. Si el servidor llegara a ofrecer muchos resources o resources grandes, habría que pasar a esta variante o filtrar por las anotaciones `audience` y `priority` que define el estándar.
+
+**Confianza.** Vale lo mismo que para las `instructions`: es texto del servidor dentro del `system`. Con un servidor propio es razonable; con servidores de terceros habría que tratarlo como no confiable.
+
 #### 3.3.5. La llamada al modelo
 
 Dos cambios en la llamada: se espera con `await` (por el cliente asíncrono, ver 3.3.2) y el `system` ya no es una constante sino el armado de 3.3.4. Se agrega además `extra_body` con el parámetro de vLLM `chat_template_kwargs` para controlar el razonamiento según `ENABLE_THINKING` (ver 2.3).
 
 #### 3.3.6. El registro (`trace`)
 
-La guía va imprimiendo el avance en la consola. Para mostrar cada mensaje que entra o sale en la página, el cliente lleva un **registro**, la lista `trace`, a la que agrega una entrada por cada cosa que ocurre: las tools descubiertas (`mcp_tools`, en 3.3.3), cada pedido al modelo (`llm_request`) y su respuesta (`llm_response`, en 3.3.5), cada pregunta al usuario (`elicitation`, en 3.3.7), cada llamada a una tool (`tool_call`) y los errores (`error`). En el bucle de las tools, el registro reemplaza a las anotaciones que la guía agrega al texto de respuesta con `final_text.append(...)`.
+La guía va imprimiendo el avance en la consola. Para mostrar cada mensaje que entra o sale en la página, el cliente lleva un **registro**, la lista `trace`, a la que agrega una entrada por cada cosa que ocurre: las tools descubiertas (`mcp_tools`, en 3.3.3), los resources leídos (`mcp_resources`, en 3.3.4), cada pedido al modelo (`llm_request`) y su respuesta (`llm_response`, en 3.3.5), cada pregunta al usuario (`elicitation`, en 3.3.7), cada llamada a una tool (`tool_call`) y los errores (`error`). En el bucle de las tools, el registro reemplaza a las anotaciones que la guía agrega al texto de respuesta con `final_text.append(...)`.
 
 Como la página ya muestra cada llamada a una tool con su resultado, se quitan del texto de respuesta (`final_text`) las anotaciones `[Calling tool ...]`, `[... failed: ...]` y `[... returned N items]` de la guía, para que la respuesta sea solo el texto del modelo.
 
@@ -577,7 +617,7 @@ Es lo que se muestra, paso a paso, en el ejemplo de la sección 5.
 | 3.3.1 | Imports y constantes; configuración por variables de entorno. | Servidor web en lugar de consola; `.env` lo carga Docker Compose. |
 | 3.3.2 | `AsyncAnthropic` en lugar de `Anthropic`. | No bloquear el servidor web mientras se espera al modelo. |
 | 3.3.3 | Transporte Streamable HTTP con autenticación en lugar de *stdio*. | El servidor MCP de SensorHub es remoto y exige un token. |
-| 3.3.4 | `instructions` del servidor antepuestas al *system prompt*, que además lleva la fecha. | La guía no las usa; el estándar sugiere ese uso. |
+| 3.3.4 | `instructions` del servidor antepuestas al *system prompt*, que además lleva la fecha. Resources del servidor leídos al conectarse y adjuntados al *system prompt*. | La guía no usa ninguno de los dos; el estándar sugiere el primer uso y deja los resources en manos de la aplicación. |
 | 3.3.5 | `await`, `system` calculado y `extra_body` con `chat_template_kwargs`. | Cliente asíncrono; apagar el razonamiento de Qwen3 en vLLM. |
 | 3.3.6 | Registro `trace` y respuesta sin anotaciones. | Mostrar en la página cada mensaje que entra o sale. |
 | 3.3.7 | *Elicitation*: método `handle_elicitation`, registro `PENDING` por `chat_id` y endpoints `/pending/{chat_id}` y `/answer/{chat_id}`. | Que el servidor pueda preguntarle algo al usuario, sin mezclar las preguntas de consultas simultáneas. |
@@ -607,6 +647,8 @@ Pregunta del usuario: **«¿Cuál es la temperatura actual del living room?»**
 En el registro de dispositivos hay dos sensores de temperatura (DHT) cuyo nombre se parece a «living room»: **`living`** y **`living comedor`**. La descripción es ambigua, y el servidor no adivina: le **pregunta al usuario** cuál de los dos es, mediante *elicitation* (página 05, sección 3.6). Es una pregunta del servidor al usuario, que no pasa por el modelo.
 
 Lo que sigue es el registro real de una ejecución, tal como lo muestra la página de chat del cliente: un bloque por paso, en el mismo orden y con el mismo contenido. Los únicos cambios son que las 11 tools se resumen en una lista de nombres y que se abrevia la descripción de la tool que se muestra. Cómo se obtuvo y en qué formato está cada extracto se explica en 5.2.
+
+> **Nota.** Este registro se capturó antes de que el cliente leyera los resources del servidor (3.3.4). Con la versión actual, entre el paso 1 y el paso 2 aparece además una entrada `mcp_resources` con el contenido de `sensorhub://device-types`, y el `system` del paso 2 lo incluye entre las `instructions` y el *system prompt* propio. El resto del flujo no cambia.
 
 ### 5.1. Vista general
 

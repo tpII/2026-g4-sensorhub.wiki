@@ -163,3 +163,19 @@ Detalle en la página [[06. Diseño de Tools MCP por Dispositivo|06-Diseno-de-To
 Detalle en la página [[07. Firmwares y Dispositivos ESP32|07-Firmwares-y-Dispositivos-ESP32]] y en la tabla de tópicos de la página [[03. Contrato de Mensajería MQTT|03-Contrato-de-Mensajeria-MQTT]].
 
 **Se agrego retain en emqx** lo que simplifica algunos analisis tomados respecto al retain, se editaron algunas secciones puntuales de la pagina 03 de la wiki. Ademas se corrigio un error de analisis donde se dio a entender que un reinicio del broker re-publicaba los topicos en el motor de reglas, y esto no era asi (fue un error de analisis inicial de la investigacion de EQMX que se arrastro pasandose por alto hasta ahora), lo cual simplifico tambien varias consideraciones tomadas alrededor de esto, el cambio en el funcionamiento del sistema sigue siendo el mismo y tampoco se afecto el codigo
+
+**Envio de Resources del cliente MCP al modelo** Problema encontrado: Realizando pruebas para el informe sobre el cliente MCP, probamos el pedido «prende la demo» con el modelo local y el cliente MCP propio. En el registro de dispositivos hay tres dispositivos físicos con la misma descripción, «demo»: el switch, el PIR y el DHT.
+
+Como se ve en el registro de la página, el cliente primero le envía `tools/list` al servidor MCP para pedirle la lista de tools con sus descripciones, y se la pasa al modelo junto con el mensaje «prende la demo». El modelo decide llamar a `resolve_device_id`, lo cual es correcto porque no le indicamos un `device_id` sino una descripción. Sin embargo, aunque usamos el verbo «prende», el modelo no infirio correctamente que se trataba de un switch: llamó a la tool sin `device_type`, y el servidor tuvo que hacer una *elicitation* para que el usuario eligiera entre los tres dispositivos «demo».
+
+![Primera prueba: el modelo llama a resolve_device_id solo con la descripción "demo", sin device_type](images/chat-prende-demo-sin-resources-2026-11.png)
+
+En un principio pensamos que el modelo local no era lo bastante bueno, comparado con otros modelos cloud que habíamos probado como para inferir el tipo. Pero al analizar los mensajes del registro notamos que los resources no aparecían en ningún lado: el cliente solo llamaba a `list_tools()`, nunca a `list_resources()` ni a `read_resource()`. El resource `sensorhub://device-types` existe justamente para que el modelo conozca los tipos de dispositivo y qué hace cada uno, y así pueda inferir el tipo a partir del vocabulario del usuario y pasárselo a `resolve_device_id`. Las `instructions` del servidor lo mencionan, pero el modelo no tenía forma de leerlo. El problema no era del modelo sino del contexto que le llegaba.
+
+Según la especificación, los resources los controla la aplicación (no el modelo), y una de las formas que propone es la inclusión automática de contexto. Como el resource es chico y fijo, el cliente ahora lo lee al conectarse y lo adjunta al *system prompt*. Repetimos la prueba con el mismo mensaje:
+
+![Segunda prueba: con el resource en el contexto, el modelo llama a resolve_device_id con device_type "switch"](images/chat-prende-demo-con-resources-2026-11.png)
+
+Ahora el modelo tiene contexto suficiente: e infiere que, por la acción «prende», el tipo que mejor encaja es `switch`, y se lo pasa a `resolve_device_id`. Con eso el servidor encuentra un único dispositivo «demo» y ya no hace falta la *elicitation*. En el registro aparece el paso nuevo `mcp_resources`.
+
+Detalle de la decisión y del código en la página [[08. Cliente MCP con chat|08-Agente-Local-y-Flujo-de-una-Consulta]], sección 3.3.4.
