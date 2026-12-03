@@ -136,13 +136,18 @@ Para cada dispositivo: qué preguntas en lenguaje natural podría hacer un usuar
 | "¿Cuánto tiempo estuvo encendida la luz hoy?" | `get_switch_on_duration(device_id, start, end)` | InfluxDB, recorriendo las transiciones `on`/`off` en el rango y sumando duraciones | Requiere procesar una secuencia de cambios de estado, no un único valor — más parecido en forma a la tool de tendencia de DHT que a `get_switch_state` |
 | "¿Cuántas veces se prendió la luz hoy?" | `count_switch_toggles(device_id, start, end)` | InfluxDB, contando transiciones `off→on` en el rango | Mismo patrón que `count_motion_events` de PIR — ambas son "contar transiciones en un rango", podrían compartir una función interna de ayuda aunque sean tools distintas por dispositivo |
 
+> **Nota de diseño sobre la disponibilidad del switch (implementado):** las tres tools de lectura del switch aplican el mismo chequeo que las del PIR (sección 3.2): consultan `device_status.online` con `offline_lines` dentro de la propia tool, sin depender de que el modelo llame a las tools de disponibilidad. `set_switch_state` no lo necesita, porque ya espera la confirmación física del dispositivo.
+>
+> - **`get_switch_on_duration` y `count_switch_toggles`:** si hubo tramos offline en el rango lo aclaran siempre (también cuando no hay registros o no hubo cambios) y listan los intervalos: no puede asegurarse que la duración sea exacta ni que el conteo sea completo.
+> - **`get_switch_state`:** como `get_last_motion_event`, verifica la presencia desde la hora del último estado conocido (el `ts` del mensaje retenido o, en el respaldo, la del registro de InfluxDB) hasta ahora. Si hubo cortes, los lista y aclara que no puede asegurarse que ese siga siendo el estado. Si el mensaje retenido no trae `ts`, no hay un instante de partida y la respuesta indica que no pudo verificarse.
+
 ### 3.4. Status (LWT / disponibilidad)
 
 | Pregunta en lenguaje natural | Tool propuesta | Fuente / estrategia | Nota |
 |:---|:---|:---|:---|
 | "¿Está conectado el sensor de la cocina?" | `is_device_online(device_id)` | MQTT. `status` tiene `retain=true` (ver 03, sección 6), así que el broker entrega el último mensaje en el acto y no hace falta tocar InfluxDB | **Implementada** en `tools/status.py`. El `{"online":true}` trae `ts` y se informa desde cuándo; el Last Will no lo lleva (03, sección 2), así que la rama "offline" responde sin hora |
 | "¿Estuvo andando el sensor entre las 3 y las 6?" | `get_device_availability(device_id, start, end)` | InfluxDB, serie `device_status.online`. Un único valor retenido no puede responder esto: hace falta la serie del rango | **Implementada** en `tools/status.py`. Reutiliza `availability_gaps` y devuelve los intervalos fuera de línea, o confirma que estuvo conectado todo el período |
-| (ninguna pregunta directa — es un chequeo interno) | — | `offline_lines` (`tools/status.py`) llamada *dentro* de las demás tools antes de responder | Esto es lo que ya anticipaba la sección 5 de 03: que el MCP pueda responder *"la temperatura de casa no está disponible desde hace 4 horas"* en vez de devolver un dato viejo sin avisar. Hoy lo hacen las tres tools de PIR (sección 3.2); queda pendiente decidirlo para las de DHT y switch |
+| (ninguna pregunta directa — es un chequeo interno) | — | `offline_lines` (`tools/status.py`) llamada *dentro* de las demás tools antes de responder | Esto es lo que ya anticipaba la sección 5 de 03: que el MCP pueda responder *"la temperatura de casa no está disponible desde hace 4 horas"* en vez de devolver un dato viejo sin avisar. Hoy lo hacen las tres tools de PIR (sección 3.2) y las tres de lectura del switch (sección 3.3); queda pendiente decidirlo para las de DHT |
 
 ---
 
@@ -150,7 +155,7 @@ Para cada dispositivo: qué preguntas en lenguaje natural podría hacer un usuar
 
 Este catálogo es un punto de partida, no una lista cerrada. Cosas a decidir antes de implementar las tools que faltan:
 
-- Si `offline_lines` se llama *siempre* desde las demás tools (agregando una consulta extra a cada respuesta) o solo cuando el valor encontrado parece sospechosamente viejo — es un trade-off entre certeza y latencia/cantidad de llamadas por consulta. Hoy lo hacen las tres tools de PIR; falta decidirlo para DHT y switch.
+- Si `offline_lines` se llama *siempre* desde las demás tools (agregando una consulta extra a cada respuesta) o solo cuando el valor encontrado parece sospechosamente viejo — es un trade-off entre certeza y latencia/cantidad de llamadas por consulta. Hoy lo hacen las tres tools de PIR y las tres de lectura del switch; falta decidirlo para DHT.
 - Cómo se define "sospechosamente viejo" para PIR, que puede estar horas sin publicar sin que eso signifique nada raro. Para DHT ya está definido (ver abajo).
 - Si las tools de conteo/duración (`count_motion_events`, `get_switch_on_duration`, `count_switch_toggles`) necesitan una función de ayuda compartida para "recorrer transiciones en un rango", dado que las tres resuelven variantes del mismo problema.
 - Cómo y cuándo se migra el registro manual de nombres amigables (sección 2.3) a un flujo de aprovisionamiento que lo complete solo al registrar un dispositivo nuevo — hoy se asume carga manual.
@@ -159,5 +164,5 @@ Ya resuelto en la implementación:
 
 - **Algoritmo y umbral de `resolve_device_id`:** normalización de la descripción en el servidor, `difflib`, umbral de 0,7 y hasta 4 candidatos para que el usuario elija si hay más de uno (sección 2.4).
 - **Tools del canal `status`:** dos, separadas por la forma de la respuesta (sección 1.2) y por la fuente de la que leen (05, sección 4): `is_device_online` lee el mensaje retenido del broker, `get_device_availability` consulta la serie de InfluxDB. Ninguna es específica de un tipo de dispositivo, así que `validate_device_id` acepta acá cualquier tipo.
-- **Dónde vive la lógica de intervalos:** `offline_lines` se movió de `tools/pir.py` a `tools/status.py`, porque no tiene nada de específico del PIR: las tools de PIR la usan para avisar en qué intervalos no puede asegurarse su respuesta, y `get_device_availability` la usa como respuesta en sí misma.
+- **Dónde vive la lógica de intervalos:** `offline_lines` se movió de `tools/pir.py` a `tools/status.py`, porque no tiene nada de específico del PIR: las tools de PIR y de switch la usan para avisar en qué intervalos no puede asegurarse su respuesta, y `get_device_availability` la usa como respuesta en sí misma.
 - **Antigüedad aceptable para DHT:** `get_current_climate` advierte que el dato puede no ser actual si el `ts` del mensaje retenido supera los 30 s (`MQTT_STALE_AFTER_SECONDS`), y `get_climate_at` busca lecturas en los 60 s previos al instante pedido (`CLIMATE_AT_WINDOW_SECONDS`).

@@ -179,3 +179,9 @@ Según la especificación, los resources los controla la aplicación (no el mode
 Ahora el modelo tiene contexto suficiente: e infiere que, por la acción «prende», el tipo que mejor encaja es `switch`, y se lo pasa a `resolve_device_id`. Con eso el servidor encuentra un único dispositivo «demo» y ya no hace falta la *elicitation*. En el registro aparece el paso nuevo `mcp_resources`.
 
 Detalle de la decisión y del código en la página [[08. Cliente MCP con chat|08-Agente-Local-y-Flujo-de-una-Consulta]], sección 3.3.4.
+
+## Semana del 30 de noviembre al 6 de diciembre
+
+**Disponibilidad del switch en sus tools de lectura.** Las tools del switch tenían el mismo problema que ya habíamos corregido en las del PIR: podían informar un conteo de encendidos, un tiempo encendido o un último estado aunque el dispositivo hubiera estado sin conexión. Ahora `get_switch_on_duration`, `count_switch_toggles` y `get_switch_state` consultan `device_status.online` dentro de la propia tool, sin llamar a las tools de disponibilidad, y si hubo cortes los listan y aclaran qué no puede asegurarse. En las dos primeras se revisa el rango pedido; en `get_switch_state`, desde la hora del último estado hasta ahora.
+
+Detalle en la página [[06. Diseño de Tools MCP por Dispositivo|06-Diseno-de-Tools-MCP-por-Dispositivo]], sección 3.3.
