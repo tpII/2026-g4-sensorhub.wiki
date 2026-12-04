@@ -76,7 +76,7 @@ Los datos se escriben mediante **Line Protocol**, un formato de texto plano que 
 dht_telemetry,device_type=dht,device_id=983dae529858 temperature=22.5,humidity=48.0
 ```
 
-Se eligió InfluxDB porque **EMQX puede escribir en ella directamente** a través del Rule Engine y un conector HTTP (la API de escritura de InfluxDB v2 acepta Line Protocol por HTTP), sin intermediarios. La combinación EMQX + InfluxDB reemplaza lo que normalmente requeriría un servicio dedicado de ingesta, reduciendo la complejidad operativa del stack.
+Se eligió InfluxDB porque **EMQX puede escribir en ella directamente** a través del Rule Engine y un conector HTTP (InfluxDB acepta Line Protocol por HTTP; se usa su endpoint de escritura compatible con v1, ver [[04. Infraestructura e ingesta EMQX a InfluxDB|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.3), sin intermediarios. La combinación EMQX + InfluxDB reemplaza lo que normalmente requeriría un servicio dedicado de ingesta, reduciendo la complejidad operativa del stack.
 
 ---
 ---

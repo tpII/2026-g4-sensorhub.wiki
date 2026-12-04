@@ -23,7 +23,7 @@ Para mantener los repositorios de código libres de credenciales sensibles (mera
 
 > ⚠️ "Cero-secretos" se refiere al mecanismo (nada se hardcodea en las plantillas versionadas, todo llega por variable de entorno), no a que no haya valores por defecto visibles. `.env.example`, el `README.md` del Stack y el `docker-compose.yml` publican a propósito un token y credenciales de ejemplo para que el entorno de desarrollo levante sin pasos manuales; son valores de desarrollo, no secretos de producción. La excepción son las contraseñas de los clientes MQTT (sección 2.1) y la del usuario de solo lectura de InfluxDB (sección 2.3): esas no tienen valor por defecto.
 
-1. **Variables de Entorno (`.env`)**: Define variables como `INFLUXDB_ADMIN_TOKEN`, `INFLUXDB_ORG`, `INFLUXDB_BUCKET`, las credenciales del dashboard de EMQX (`EMQX_DASHBOARD__DEFAULT_USERNAME` / `PASSWORD`) y las de los clientes MQTT (`MQTT_ESP_*` y `MQTT_MCP_*`) y las del usuario de solo lectura de InfluxDB (`INFLUXDB_READER_*`, sección 2.3). Este archivo se excluye de Git (`.gitignore`).
+1. **Variables de Entorno (`.env`)**: Define variables como `INFLUXDB_ADMIN_TOKEN`, `INFLUXDB_ORG`, `INFLUXDB_BUCKET`, las credenciales del dashboard de EMQX (`EMQX_DASHBOARD__DEFAULT_USERNAME` / `PASSWORD`) y las de los clientes MQTT (`MQTT_ESP_*` y `MQTT_MCP_*`) y las del usuario de solo lectura de InfluxDB (`INFLUXDB_READER_*`) y de la credencial de escritura de EMQX (`INFLUXDB_WRITER_*`, sección 2.3). Este archivo se excluye de Git (`.gitignore`).
 2. **Plantilla de Configuración (`emqx.conf.template`)**: Contiene la definición declarativa de EMQX 5, incluyendo el conector HTTP hacia InfluxDB y la autenticación de clientes.
 3. **Script de Bootstrap (`docker-entrypoint.sh`)**: Antes de iniciar el servicio de EMQX, sustituye las variables de entorno de la plantilla y deposita el archivo consolidado `emqx.conf` en la ruta de ejecución del broker. También genera el archivo con los usuarios MQTT (sección 2.1) y la ACL `acl.conf` a partir de `acl.conf.template` (sección 2.2).
 
@@ -57,10 +57,11 @@ Todo lo demás se rechaza (`no_match = deny`). Así, con la contraseña de los E
 
 ### 2.3. Usuarios de InfluxDB
 
-- **Admin:** el arranque en frío (`DOCKER_INFLUXDB_INIT_*`) crea el usuario `admin`, la org, el bucket y el token de administrador `INFLUXDB_ADMIN_TOKEN`. Ese token es el que usa el motor de reglas de EMQX para escribir (sección 3).
+- **Admin:** el arranque en frío (`DOCKER_INFLUXDB_INIT_*`) crea el usuario `admin`, la org, el bucket y el token de administrador `INFLUXDB_ADMIN_TOKEN`. EMQX no lo recibe.
+- **Solo escritura para EMQX:** el script `Stack/influxdb/init/02-usuario-escritura.sh` crea en el arranque en frío la credencial de compatibilidad v1 `INFLUXDB_WRITER_USERNAME` (`emqx_writer`), con permiso únicamente de escritura sobre el bucket. Su usuario y contraseña se definen en `.env`, sin depender de un token generado al azar. El motor de reglas escribe con ella (sección 3).
 - **Solo lectura para el MCP:** en el mismo arranque en frío, el script `Stack/influxdb/init/01-usuario-lectura.sh` (montado en `/docker-entrypoint-initdb.d`) crea `INFLUXDB_READER_USERNAME` (`mcp_reader`) como *miembro* de la org, no *owner*. Un miembro puede consultar, pero InfluxDB le rechaza escribir, borrar y crear buckets o tokens, y no le muestra los tokens existentes. El MCP se autentica con este usuario y contraseña (ver [[05. Servidor MCP y LLM|05-Servidor-MCP-y-LLM]], sección 3.4). Se usa usuario y contraseña, y no un token de solo lectura, porque InfluxDB no permite fijar el valor de un token: lo genera al azar, y no habría forma de dejarlo configurado de antemano en el `.env` del MCP.
 
-Los scripts de `/docker-entrypoint-initdb.d` corren solo si el volumen está vacío. Sobre un volumen ya inicializado, el usuario se crea a mano con `docker exec sensorhub_influxdb /docker-entrypoint-initdb.d/01-usuario-lectura.sh`.
+Los scripts de `/docker-entrypoint-initdb.d` corren solo si el volumen está vacío. Sobre un volumen ya inicializado, cada uno se crea a mano con `docker exec sensorhub_influxdb /docker-entrypoint-initdb.d/<script>`.
 
 ---
 
@@ -73,7 +74,7 @@ El motor de reglas de EMQX 5 procesa cada mensaje entrante en memoria a través 
 Define un pool de conexiones HTTP persistentes hacia el endpoint de ingesta de InfluxDB v2:
 
 - **URL Base**: `http://sensorhub_influxdb:8086`
-- **Headers de Autorización**: `Authorization: Token ${INFLUXDB_ADMIN_TOKEN}`
+- **Headers de Autorización**: `Authorization: Basic ${INFLUXDB_WRITER_AUTH}`
 - **Gestión de Conexiones**: Keep-alive y reintentos automáticos en caso de indisponibilidad temporal del motor de base de datos.
 
 ### Etapa 2: Reglas SQL de Segmentación
@@ -97,7 +98,7 @@ Las funciones `split(topic, '/')` y `nth(índice, lista)` permiten extraer de fo
 
 ### Etapa 3: Acción HTTP y Generador de Line Protocol
 
-La acción asociada al conector HTTP construye dinámicamente el payload en formato InfluxDB Line Protocol antes de emitir la petición `POST /api/v2/write?org=...&bucket=...&precision=ms`.
+La acción asociada al conector HTTP construye dinámicamente el payload en formato InfluxDB Line Protocol antes de emitir la petición `POST /write?db=...&precision=ms`.
 
 La sintaxis de Line Protocol seguira la estructura:
 

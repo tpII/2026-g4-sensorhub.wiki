@@ -34,7 +34,7 @@ cd 2026-g4-sensorhub
 Ningún servicio arranca con contraseñas por defecto para los usuarios MQTT, el usuario de lectura de InfluxDB ni el token del MCP. Conviene generarlos todos al principio y anotarlos, porque varios se repiten en más de un `.env`:
 
 ```bash
-openssl rand -hex 24   # una vez por cada contraseña: MQTT_ESP_PASSWORD, MQTT_MCP_PASSWORD, INFLUXDB_READER_PASSWORD
+openssl rand -hex 24   # una vez por cada contraseña: MQTT_ESP_PASSWORD, MQTT_MCP_PASSWORD, INFLUXDB_READER_PASSWORD, INFLUXDB_WRITER_PASSWORD
 openssl rand -hex 32   # MCP_AUTH_TOKEN
 ```
 
@@ -66,10 +66,11 @@ cp Stack/simuladores-mqtt/.env.example Stack/simuladores-mqtt/.env    # simulado
 | :--- | :--- |
 | `MQTT_ESP_PASSWORD` | Contraseña de los nodos (sección 2). |
 | `MQTT_MCP_PASSWORD` | Contraseña del servidor MCP (sección 2). |
+| `INFLUXDB_WRITER_PASSWORD` | Contraseña de la credencial de solo escritura que usa EMQX (mínimo 8 caracteres). |
 | `INFLUXDB_READER_PASSWORD` | Contraseña del usuario de solo lectura que usa el MCP (mínimo 8 caracteres). |
 | `EMQX_DASHBOARD__DEFAULT_PASSWORD` | Contraseña del Dashboard de EMQX (por defecto `admin`). |
 | `INFLUXDB_PASSWORD` | Contraseña del usuario `admin` de InfluxDB (por defecto `adminpassword123`). |
-| `INFLUXDB_ADMIN_TOKEN` | Token de administrador de InfluxDB, que EMQX usa para escribir (generar uno con `openssl rand -hex 32`). |
+| `INFLUXDB_ADMIN_TOKEN` | Token de administrador de InfluxDB (generar uno con `openssl rand -hex 32`). |
 
 > InfluxDB crea la organización, el bucket, el usuario `admin`, el token y el usuario de lectura **solo en el primer arranque** (con el volumen vacío). Si se cambian después, ver la página [[04. Infraestructura e ingesta EMQX a InfluxDB|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.3.
 
