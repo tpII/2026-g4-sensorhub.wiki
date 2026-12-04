@@ -31,7 +31,7 @@ cd 2026-g4-sensorhub
 
 ## 2. Generar los secretos
 
-Ningún servicio arranca con contraseñas por defecto para los usuarios MQTT, el usuario de lectura de InfluxDB ni el token del MCP. Conviene generarlos todos al principio y anotarlos, porque varios se repiten en más de un `.env`:
+Ningún servicio arranca con contraseñas por defecto para los usuarios MQTT, los usuarios de lectura y de escritura de InfluxDB ni el token del MCP. Conviene generarlos todos al principio y anotarlos, porque varios se repiten en más de un `.env`:
 
 ```bash
 openssl rand -hex 24   # una vez por cada contraseña: MQTT_ESP_PASSWORD, MQTT_MCP_PASSWORD, INFLUXDB_READER_PASSWORD, INFLUXDB_WRITER_PASSWORD
@@ -42,6 +42,7 @@ openssl rand -hex 32   # MCP_AUTH_TOKEN
 | :--- | :--- |
 | `MQTT_ESP_PASSWORD` | `Stack/.env`, `Stack/simuladores-mqtt/.env` y el firmware (`secrets.h`). |
 | `MQTT_MCP_PASSWORD` | `Stack/.env` (`MQTT_MCP_PASSWORD`), `MCP/.env` (`MQTT_PASSWORD`) y `Stack/simuladores-mqtt/.env`. |
+| `INFLUXDB_WRITER_PASSWORD` | `Stack/.env`. |
 | `INFLUXDB_READER_PASSWORD` | `Stack/.env` (`INFLUXDB_READER_PASSWORD`) y `MCP/.env` (`INFLUXDB_PASSWORD`). |
 | `MCP_AUTH_TOKEN` | `MCP/.env`, `Stack/cliente-mcp-chat/.env` y cada cliente MCP (header `Authorization: Bearer <token>`). |
 
@@ -72,7 +73,7 @@ cp Stack/simuladores-mqtt/.env.example Stack/simuladores-mqtt/.env    # simulado
 | `INFLUXDB_PASSWORD` | Contraseña del usuario `admin` de InfluxDB (por defecto `adminpassword123`). |
 | `INFLUXDB_ADMIN_TOKEN` | Token de administrador de InfluxDB (generar uno con `openssl rand -hex 32`). |
 
-> InfluxDB crea la organización, el bucket, el usuario `admin`, el token y el usuario de lectura **solo en el primer arranque** (con el volumen vacío). Si se cambian después, ver la página [[04. Infraestructura e ingesta EMQX a InfluxDB|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.3.
+> InfluxDB crea la organización, el bucket, el usuario `admin`, el token y los usuarios de lectura y de escritura **solo en el primer arranque** (con el volumen vacío). Si se cambian después, ver la página [[04. Infraestructura e ingesta EMQX a InfluxDB|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.3.
 
 ### 3.2. `MCP/.env` (servidor MCP)
 

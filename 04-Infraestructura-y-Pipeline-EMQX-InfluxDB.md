@@ -21,7 +21,7 @@ Hemos adoptado una decisión de diseño deliberada respecto a la persistencia:
 
 Para mantener los repositorios de código libres de credenciales sensibles (meramente una buena practica, no obligatorio para los fines experimentales del proyecto) y a la vez permitir un aprovisionamiento 100% automatizado de EMQX al levantar el entorno, se implamentara un esquema de plantillas:
 
-> ⚠️ "Cero-secretos" se refiere al mecanismo (nada se hardcodea en las plantillas versionadas, todo llega por variable de entorno), no a que no haya valores por defecto visibles. `.env.example`, el `README.md` del Stack y el `docker-compose.yml` publican a propósito un token y credenciales de ejemplo para que el entorno de desarrollo levante sin pasos manuales; son valores de desarrollo, no secretos de producción. La excepción son las contraseñas de los clientes MQTT (sección 2.1) y la del usuario de solo lectura de InfluxDB (sección 2.3): esas no tienen valor por defecto.
+> ⚠️ "Cero-secretos" se refiere al mecanismo (nada se hardcodea en las plantillas versionadas, todo llega por variable de entorno), no a que no haya valores por defecto visibles. `.env.example`, el `README.md` del Stack y el `docker-compose.yml` publican a propósito un token y credenciales de ejemplo para que el entorno de desarrollo levante sin pasos manuales; son valores de desarrollo, no secretos de producción. La excepción son las contraseñas de los clientes MQTT (sección 2.1) y las de los usuarios de lectura y de escritura de InfluxDB (sección 2.3): esas no tienen valor por defecto.
 
 1. **Variables de Entorno (`.env`)**: Define variables como `INFLUXDB_ADMIN_TOKEN`, `INFLUXDB_ORG`, `INFLUXDB_BUCKET`, las credenciales del dashboard de EMQX (`EMQX_DASHBOARD__DEFAULT_USERNAME` / `PASSWORD`) y las de los clientes MQTT (`MQTT_ESP_*` y `MQTT_MCP_*`) y las del usuario de solo lectura de InfluxDB (`INFLUXDB_READER_*`) y de la credencial de escritura de EMQX (`INFLUXDB_WRITER_*`, sección 2.3). Este archivo se excluye de Git (`.gitignore`).
 2. **Plantilla de Configuración (`emqx.conf.template`)**: Contiene la definición declarativa de EMQX 5, incluyendo el conector HTTP hacia InfluxDB y la autenticación de clientes.
@@ -71,7 +71,7 @@ El motor de reglas de EMQX 5 procesa cada mensaje entrante en memoria a través 
 
 ### Etapa 1: Conector HTTP (HTTP Connector)
 
-Define un pool de conexiones HTTP persistentes hacia el endpoint de ingesta de InfluxDB v2:
+Define un pool de conexiones HTTP persistentes hacia InfluxDB 2.7. La escritura usa su endpoint compatible con v1 (`/write`), con la credencial de solo escritura (sección 2.3):
 
 - **URL Base**: `http://sensorhub_influxdb:8086`
 - **Headers de Autorización**: `Authorization: Basic ${INFLUXDB_WRITER_AUTH}`
