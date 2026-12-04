@@ -161,7 +161,11 @@ El código las lee al comienzo de `app.py`. Las que usan `os.environ[...]` son o
 ANTHROPIC_MODEL = os.environ["ANTHROPIC_MODEL"]
 MAX_TOKENS = 10000
 MAX_TOOL_TURNS = 10
-SYSTEM_PROMPT = "Respondé en español, breve y directo. Fecha y hora actual (UTC): {now}."
+SYSTEM_PROMPT = (
+    "Respondé en español, breve y directo. Fecha y hora actual: {now_utc} (UTC), {now_local} (local del usuario, {zone}). "
+    "Las horas que menciona el usuario son locales, salvo que diga otra cosa: convertilas a UTC antes de llamar "
+    "a las herramientas. Las herramientas responden en UTC: informale las horas en su hora local."
+)
 # Qwen3 "piensa" antes de responder; apagarlo reduce la latencia (extensión de vLLM).
 ENABLE_THINKING = os.getenv("ENABLE_THINKING", "false").lower() == "true"
 MCP_URL = os.environ["MCP_URL"]
@@ -213,7 +217,7 @@ El archivo `client.py` se organiza así, y es la misma estructura que conserva `
 
 - **Transporte de red con autenticación.** El servidor MCP de SensorHub es remoto y exige un token, así que la conexión *stdio* de la guía pasa a Streamable HTTP con un encabezado `Authorization` (3.3.3).
 - **Modelo servido por vLLM.** Se conserva el SDK de Anthropic, pero asíncrono y apuntando a la Messages API de vLLM; el razonamiento de Qwen3 se controla con `chat_template_kwargs` (3.3.2 y 3.3.5).
-- **Instrucciones del servidor en el *system prompt*.** El *system prompt* deja de ser una constante: antepone las `instructions` que entrega el servidor y agrega la fecha (3.3.4).
+- **Instrucciones del servidor en el *system prompt*.** El *system prompt* deja de ser una constante: antepone las `instructions` que entrega el servidor y agrega la fecha y la zona horaria del usuario (3.3.4).
 - **Resources del servidor en el *system prompt*.** Además de las tools, el cliente lee los resources del servidor (hoy, `sensorhub://device-types`) y los adjunta al *system prompt* (3.3.4).
 - **Registro de cada mensaje (`trace`).** Cada pedido y respuesta, hacia el modelo y hacia el servidor MCP, se anota para mostrarlo en la página (3.3.6).
 - ***Elicitation*.** El servidor puede hacerle una pregunta al usuario durante una tool, y la página la muestra con un botón por opción (3.3.7).
@@ -318,7 +322,7 @@ Se hicieron ocho cambios, y cada uno se explica a continuación.
 
 #### 3.3.1. Entorno y configuración
 
-La guía usa un chat de consola y un archivo `.env` cargado con `python-dotenv`; el cliente de SensorHub es un servidor web (FastAPI) configurado por variables de entorno que Docker Compose carga desde el `.env` (`env_file`). Se quitan `signal`, `sys`, `dotenv` y `StdioServerParameters`, y se agregan las importaciones de la conexión por red, del servidor web y de *elicitation*. El modelo y las URL salen del entorno, el *system prompt* pasa a español con la fecha, y se agrega `ENABLE_THINKING` (ver 2.3).
+La guía usa un chat de consola y un archivo `.env` cargado con `python-dotenv`; el cliente de SensorHub es un servidor web (FastAPI) configurado por variables de entorno que Docker Compose carga desde el `.env` (`env_file`). Se quitan `signal`, `sys`, `dotenv` y `StdioServerParameters`, y se agregan las importaciones de la conexión por red, del servidor web y de *elicitation*. El modelo y las URL salen del entorno, el *system prompt* pasa a español con la fecha y la zona horaria del usuario, y se agrega `ENABLE_THINKING` (ver 2.3).
 
 Las constantes `MAX_TOKENS` y `MAX_TOOL_TURNS` conservan los valores de la guía.
 
@@ -355,6 +359,18 @@ El `server/discover` trae además las **`instructions`**: una guía opcional en 
 El estándar **no obliga a nada** (dice «can» y «e.g.»): solo ofrece, como *ejemplo*, incluirlas en el `system prompt`. La revisión 2025-11-25 decía lo mismo para `initialize`: *«esta información PUEDE agregarse al system prompt»*. Y pide dos cosas al **servidor**: que se concentre en lo que ayuda al modelo a usarlo bien, y que no repita lo que ya dicen las descripciones de las tools.
 
 **Qué hace el cliente [app.py].** Hace justamente el ejemplo del estándar: las antepone, tal cual, al *system prompt* propio, que además agrega la fecha para que el modelo pueda resolver expresiones como «en la última hora».
+
+**Zona horaria del usuario [app.py].** Las tools reciben y responden horas en UTC, pero el usuario pregunta en su hora local. La página envía en cada consulta el desfase del navegador (`utc_offset_minutes`) y `process_query` arma el *system prompt* con la hora en UTC y en hora local, junto con la indicación de convertir a UTC antes de llamar a las tools y responder en hora local. Sin ese dato, el modelo tomaba «19:51» como UTC y consultaba un rango corrido tres horas.
+
+```python
+now = datetime.now(timezone.utc)
+local = now.astimezone(timezone(timedelta(minutes=utc_offset_minutes)))  # "UTC-03:00"
+system = SYSTEM_PROMPT.format(
+    now_utc=now.strftime("%Y-%m-%d %H:%M:%S"),
+    now_local=local.strftime("%Y-%m-%d %H:%M:%S"),
+    zone=local.tzname(),
+)
+```
 
 **Otras formas de entregarlas.** El estándar no dicta cuál usar. Estas son alternativas posibles y su compromiso; son **criterio de este proyecto**, no requisitos de la especificación:
 
@@ -579,7 +595,7 @@ async def chat(body: dict = Body(...)):
     client = MCPClient(trace, body["chat_id"])
     try:
         await client.connect_to_server(MCP_URL)
-        reply = await client.process_query(body["message"])
+        reply = await client.process_query(body["message"], int(body.get("utc_offset_minutes", 0)))
         return {"reply": reply, "trace": trace}
     except Exception as e:
         while isinstance(e, BaseExceptionGroup) and e.exceptions:  # TaskGroup oculta la causa real
@@ -590,14 +606,14 @@ async def chat(body: dict = Body(...)):
         await client.cleanup()
 ```
 
-- El cuerpo es `{"message": "<pregunta>", "chat_id": "<id>"}` y la respuesta, `{"reply": "<texto>", "trace": [...]}`. El `chat_id` lo genera la página y solo se usa para asociar las preguntas de *elicitation* con su consulta (ver 3.3.7).
+- El cuerpo es `{"message": "<pregunta>", "chat_id": "<id>", "utc_offset_minutes": <desfase>}` y la respuesta, `{"reply": "<texto>", "trace": [...]}`. El `chat_id` lo genera la página y solo se usa para asociar las preguntas de *elicitation* con su consulta (ver 3.3.7). `utc_offset_minutes` es el desfase horario del navegador respecto de UTC (por ejemplo, `-180`); si falta, se toma 0 (ver 3.3.4).
 - **Una conexión y una conversación nuevas por consulta**: el cliente no guarda nada entre consultas. (La guía, en cambio, conserva el historial en `self.messages` y ofrece el comando `clear`.) Es una simplificación deliberada: cada consulta se puede observar completa y de forma aislada.
 - Los errores de la conexión MCP llegan envueltos en un `BaseExceptionGroup` (el SDK oculta la causa real); el `while` lo desenvuelve para mostrar el mensaje verdadero.
 
 La interfaz es una sola página (`index.html`). Al enviar una pregunta, su JavaScript la manda a `/chat` y dibuja un bloque por cada entrada del `trace`:
 
 ```javascript
-const r = await fetch("/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: text, chat_id: chatId }) });
+const r = await fetch("/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: text, chat_id: chatId, utc_offset_minutes: -new Date().getTimezoneOffset() }) });
 const data = await r.json();
 clearInterval(timer); out.innerHTML = "";
 step("", "Pregunta: " + text);
@@ -617,7 +633,7 @@ Es lo que se muestra, paso a paso, en el ejemplo de la sección 5.
 | 3.3.1 | Imports y constantes; configuración por variables de entorno. | Servidor web en lugar de consola; `.env` lo carga Docker Compose. |
 | 3.3.2 | `AsyncAnthropic` en lugar de `Anthropic`. | No bloquear el servidor web mientras se espera al modelo. |
 | 3.3.3 | Transporte Streamable HTTP con autenticación en lugar de *stdio*. | El servidor MCP de SensorHub es remoto y exige un token. |
-| 3.3.4 | `instructions` del servidor antepuestas al *system prompt*, que además lleva la fecha. Resources del servidor leídos al conectarse y adjuntados al *system prompt*. | La guía no usa ninguno de los dos; el estándar sugiere el primer uso y deja los resources en manos de la aplicación. |
+| 3.3.4 | `instructions` del servidor antepuestas al *system prompt*, que además lleva la fecha y la zona horaria del usuario. Resources del servidor leídos al conectarse y adjuntados al *system prompt*. | La guía no usa ninguno de los dos; el estándar sugiere el primer uso y deja los resources en manos de la aplicación. |
 | 3.3.5 | `await`, `system` calculado y `extra_body` con `chat_template_kwargs`. | Cliente asíncrono; apagar el razonamiento de Qwen3 en vLLM. |
 | 3.3.6 | Registro `trace` y respuesta sin anotaciones. | Mostrar en la página cada mensaje que entra o sale. |
 | 3.3.7 | *Elicitation*: método `handle_elicitation`, registro `PENDING` por `chat_id` y endpoints `/pending/{chat_id}` y `/answer/{chat_id}`. | Que el servidor pueda preguntarle algo al usuario, sin mezclar las preguntas de consultas simultáneas. |
@@ -778,6 +794,8 @@ Lo enviado (junto con las 11 tools del paso 1):
 ```
 
 El `system` es la concatenación de las `instructions` del servidor y el *system prompt* propio del cliente, que agrega la fecha para que el modelo pueda resolver expresiones como «en la última hora».
+
+> **Nota.** Este registro se capturó antes de que el cliente enviara la zona horaria del usuario. Con la versión actual, el *system prompt* propio es el de la sección 2.3, con la hora UTC y la local (ver 3.3.4).
 
 > **Quién lo hace.** Todo **[app.py]**, y no es MCP: armar el `system` en `process_query` y llamar a `messages.create`. Que las `instructions` vayan al `system` es **decisión del cliente**: es el ejemplo que da el estándar, pero no una obligación, y hay otras formas (ver la tabla de 3.3.4).
 

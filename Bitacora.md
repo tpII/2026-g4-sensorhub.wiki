@@ -185,3 +185,15 @@ Detalle de la decisión y del código en la página [[08. Cliente MCP con chat|0
 **Disponibilidad del switch en sus tools de lectura.** Las tools del switch tenían el mismo problema que ya habíamos corregido en las del PIR: podían informar un conteo de encendidos, un tiempo encendido o un último estado aunque el dispositivo hubiera estado sin conexión. Ahora `get_switch_on_duration`, `count_switch_toggles` y `get_switch_state` consultan `device_status.online` dentro de la propia tool, sin llamar a las tools de disponibilidad, y si hubo cortes los listan y aclaran qué no puede asegurarse. En las dos primeras se revisa el rango pedido; en `get_switch_state`, desde la hora del último estado hasta ahora.
 
 Detalle en la página [[06. Diseño de Tools MCP por Dispositivo|06-Diseno-de-Tools-MCP-por-Dispositivo]], sección 3.3.
+
+**Usuario de escritura en InfluxDB para EMQX.** El motor de reglas de EMQX todavía escribía con el token de administrador. Ahora usa una credencial propia, `emqx_writer`, que solo puede escribir en el bucket y que se crea en el arranque en frío con `Stack/influxdb/init/02-usuario-escritura.sh`. Su usuario y contraseña se definen en `.env` (`INFLUXDB_WRITER_USERNAME` y `INFLUXDB_WRITER_PASSWORD`, esta última obligatoria). Con esto, el token de administrador queda fuera tanto de EMQX como del servidor MCP.
+
+Detalle en la página [[04. Infraestructura y Pipeline|04-Infraestructura-y-Pipeline-EMQX-InfluxDB]], sección 2.3.
+
+**Disponibilidad errónea en placas reutilizadas.** Al preguntar cuántos movimientos hubo en un rango, el servidor MCP informó que el PIR había estado desconectado 3 minutos, cuando en InfluxDB figuraba un corte de solo 27 segundos. La placa se había usado antes como switch, así que su `device_id` tenía dos series en `device_status`, una por `device_type`. La consulta del estado previo al rango filtraba solo por `device_id`, devolvía un resultado por serie y el código se quedaba con el último que recorría: un `online=false` viejo del switch. Ahora `query_state_series` une las series con `group()` y las ordena por hora antes de tomar el último estado.
+
+Detalle en la página [[06. Diseño de Tools MCP por Dispositivo|06-Diseno-de-Tools-MCP-por-Dispositivo]], sección 3.2.
+
+**Zona horaria en el cliente MCP.** El *system prompt* del cliente solo informaba la hora UTC, así que el modelo tomaba como UTC las horas que escribía el usuario y consultaba un rango corrido tres horas (en el caso probado, informó 0 movimientos donde había 4). Ahora la página envía el desfase horario del navegador, y el *system prompt* incluye la hora UTC y la local, con la indicación de convertir a UTC al llamar a las tools y responder en hora local.
+
+Detalle en la página [[08. Cliente MCP con chat|08-Agente-Local-y-Flujo-de-una-Consulta]], sección 3.3.4.
